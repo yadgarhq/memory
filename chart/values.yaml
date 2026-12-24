@@ -1,0 +1,436 @@
+# In git the image points at a moving TAG; the PUBLISHED chart pins a DIGEST,
+# rewritten by ci-release at package time (D65).
+# Install from the published OCI chart (oci://ghcr.io/yadgarhq/charts/memory); the
+# release pins it to the image digest. A checkout of chart/ renders `latest`, a
+# moving tag, and is for development only.
+image:
+  repository: ghcr.io/yadgarhq/memory
+  tag: latest
+
+# At least two, always (D55) — and here it is load-bearing rather than
+# ceremonial: D23's client-side balancing cannot be exercised by one replica of
+# the caller talking to one replica of the callee.
+replicaCount: 2
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 32Mi
+  limits:
+    memory: 128Mi
+
+# The HEADLESS Service of the -db twin (D23). Resolving this name yields every
+# ready pod address rather than one virtual IP, which is what makes client-side
+# balancing possible at all.
+memoryDb:
+  host: memory-db
+  port: 50051
+
+  # HOW LONG ONE REQUEST TO memory-db MAY WAIT for a peer that is connected and
+  # never replies, in whole seconds (ADR-0705, ADR-0925 Q-C1). The binary has NO
+  # compiled-in default (ADR-0569); this explicit default is the only place 14
+  # lives, and `chart/values.schema.json` makes the key `required`.
+  #
+  # BOUNDED 14..=59 by `yadgar_dial`: below 14 the bound fires before HTTP/2
+  # keepalive can notice a vanished peer, and from 60 up the answer arrives
+  # after the ingress has given up. `tests/chart_request_timeout.rs` holds the
+  # schema's `minimum` and `maximum` to the pinned dial's own.
+  #
+  # THE TIMEOUT CHAIN SHRINKS INWARD (ADR-1006): each hop's timeout sits
+  # strictly below its caller's, so the innermost component reports the real
+  # fault. 14 is below the gateway's 18 for its hop to memory (M6), and above
+  # memory-db's pool acquire timeout (12s under ADR-1006): a request waiting on a pool slot
+  # must be allowed to wait as long as the pool does. 14 is also dial's floor,
+  # so this default cannot go lower. Neither neighbour's value is visible from
+  # this chart; the cross-chart check belongs to the parent chart
+  # (`yadgarhq/yadgar`), ledger 1524.
+  requestTimeoutSeconds: 14
+
+  # The TRANSPORT to that twin. Every server in the estate serves TLS (ledger
+  # 1294), and `enabled` below ships no default (ADR-0845): each deployment
+  # states whether this hop uses it. With `true`, a bearer token and
+  # every memory body are encrypted and the twin's certificate is verified.
+  # With `false`, they cross the pod network in the open.
+  #
+  # PATHS AND A FLAG, NEVER AN ISSUER-SPECIFIC RESOURCE (D80). The chart names a
+  # Secret and a key inside it, and the binary is handed a file path. In the
+  # reference deployment cert-manager writes that Secret; on EKS a Secret
+  # assembled by hand produces something neither the chart nor the binary can
+  # tell apart. Nothing here requires a CRD, an issuer or a mesh.
+  tls:
+    # NO DEFAULT HERE ANY MORE (ADR-0845, C-SVb). `enabled` used to ship
+    # `false`, and the binary's own compiled-in default agreed with it;
+    # ADR-0845 deleted that default from the binary, so a chart default would
+    # be the one compiled-in default this knob has left — invisible at the
+    # point of use and wrong the day somebody relies on it.
+    # `chart/values.schema.json` marks the key `required`, so an adopter who
+    # omits it meets a render-time refusal naming `memoryDb.tls.enabled` rather
+    # than a hop that silently dials cleartext. `chart/ci/values.yaml` sets it
+    # `true` so every shared gate that lints or renders this chart offline
+    # still has a value to coalesce.
+    #
+    # THE CUT-OVER ITSELF IS STILL A SEPARATE, REVERTIBLE CHOICE. kind serves
+    # TLS on every switch in the estate (ledger 1294), so this is no longer
+    # gated on the servers' own readiness — but turning it on alone still
+    # breaks the hop for every caller still dialling in cleartext, so it
+    # moves with the callers' own flags, once certificates exist.
+    #
+    # THERE IS NO SILENT MIDDLE STATE. `true` with no usable bundle fails at
+    # boot naming the file; it never falls back to cleartext, and it never falls
+    # back to the platform trust store. `false` with a bundle still configured
+    # is the reverted state, and memory logs a warning saying the hop is in
+    # cleartext so nobody has to infer it.
+    #
+    # The Secret holding the authority that signed memory-db's certificate.
+    #
+    # A SECRET, THOUGH A CA IS PUBLIC — because that is where an issuer actually
+    # writes it. Reading it here claims no confidentiality the certificate does
+    # not have.
+    #
+    # NOT A PEM PASTED INTO THIS FILE. The authority rotates, and a copy in git
+    # is correct only until the rotation nobody remembered to follow.
+    caSecret: memory-db-tls
+    # The key inside that Secret which holds the bundle, mounted as `ca.pem`.
+    # Named rather than assumed: `ca.crt` is what cert-manager calls it, and a
+    # Secret assembled by hand for a deployment cert-manager does not run in is
+    # free to call it something else.
+    caSecretKey: ca.crt
+    # The name memory-db's certificate is verified against, when it is NOT
+    # `memoryDb.host`.
+    #
+    # EMPTY IS THE RIGHT ANSWER ALMOST ALWAYS. Client-side balancing dials pod
+    # ADDRESSES, and a certificate names a HOST — so leaving this empty verifies
+    # against the Service name above, which is what lets one certificate issued
+    # for the Service work across every pod behind it. Set it only for a
+    # certificate issued for something else, such as a per-namespace FQDN.
+    domain: ""
+
+    # WHO THIS SERVICE SAYS IT IS WHEN IT DIALS memory-db — mutual TLS (ADR-0516).
+    #
+    # A THIRD DIRECTION, and it is not either of the two elsewhere in this file.
+    # `tls` below is what memory SERVES; `caSecret` above is how memory VERIFIES
+    # memory-db. This is what memory PRESENTS to memory-db, so memory-db can authenticate
+    # the caller rather than accepting anything that reaches the port.
+    #
+    # WHY A CERTIFICATE RATHER THAN A NetworkPolicy: ADR-0516. A NetworkPolicy is
+    # enforced by the CNI, so the same manifest protects an EKS deployment and
+    # protects nothing on kind — a control that keeps working while it stops
+    # protecting, which is D80's second and worse failure. A certificate check is
+    # enforced by the services themselves and holds identically everywhere. The
+    # NetworkPolicy still ships, as a second layer rather than as the choice.
+    #
+    # THAT PREMISE IS WITHDRAWN — ADR-0688 (2026-09-14). `kindest/kindnetd:
+    # v20260528-9350166c` runs the kube-network-policies controller and was
+    # measured enforcing ingress live in the `yadgar` namespace on 2026-09-12.
+    # A NetworkPolicy protects this hop on kind too. ADR-0594, as amended by
+    # ADR-0686, ranks mutual TLS and an ingress NetworkPolicy as EQUAL
+    # controls — but only where both sides hold a leaf this deployment issued
+    # AND verifies. The server side is lifted into `yadgar-lifecycle`'s
+    # `ServerTls` (B-U4, ADR-0846), whose `client_ca_root` verifies a caller's
+    # certificate. `memory-db` checks this one once its own B-U5 adoption lands
+    # AND its `tls.clientAuth` is `required` (`off` checks nothing;
+    # `optional` accepts a caller presenting none). Until then the
+    # NetworkPolicy is the only ENFORCED control on this hop; the
+    # certificate stays load-bearing for availability, per the rest of this
+    # note, from then on.
+    #
+    # EMPTY, AND THAT IS ITS OWN LEVER. Turning `enabled` on above encrypts the
+    # hop and presents NO identity, exactly as before. Naming a Secret here is a
+    # separate change that can be reverted on its own, which is the discipline
+    # this cut-over is being done under.
+    #
+    # A DIFFERENT CERTIFICATE FROM `tls.certSecret` BELOW, and the difference is
+    # not cosmetic. A serving leaf is issued for `server auth` and this one for
+    # `client auth`; a peer that trusts the issuer perfectly well still refuses a
+    # leaf naming the wrong purpose. One authority issues both.
+    #
+    # IT ROTATES, AND IT IS WATCHED. The mount is a DIRECTORY, never subPath, and
+    # both files join the rotation watch set this binary assembles at boot (ADR-0523).
+    # That matters MORE here than for the serving certificate: ADR-0516 records
+    # that an expired client leaf STOPS this hop rather than degrading it, so a
+    # process that read the file once and never again works perfectly until the
+    # expiry date and then fails hard.
+    #
+    # THE NAME IN THE CERTIFICATE IS `memory-caller`, WHICH IS NOT A SERVICE NAME
+    # and is not meant to resolve. Nothing checks it today: memory-db's
+    # `client_ca_root` authenticates the DEPLOYMENT that issued the leaf, not
+    # which service presented it. Distinguishing callers is a later change.
+    clientCertSecret: ""
+    # The key inside that Secret holding the certificate, mounted as
+    # `client.crt`. Named rather than assumed, for the reason `caSecretKey` gives.
+    clientCertSecretKey: tls.crt
+    # The key inside that Secret holding the private key, mounted as
+    # `client.key`. Named for the same reason.
+    #
+    # A PRIVATE KEY DOES ENTER THIS POD HERE, unlike the CA mount above, and that
+    # is correct: it is this pod's own key, and a certificate cannot be presented
+    # without it. Both keys are selected by name, so nothing else in the Secret
+    # travels with them.
+    clientKeySecretKey: tls.key
+
+# THE TAG SERVICE (D51). memory resolves every tagged write through
+# `TagService.ResolveTags`, and maps the stored tag ids of every read to names
+# with one `BatchGetTags` (MO18, ADR-1799). `tag` serves a HEADLESS Service on
+# 50052 (D23), so `yadgar_dial` balances over every ready pod the name
+# resolves to.
+#
+# `tag` ADMITS `memory` IN ITS OWN `networkPolicy.clients` (P8); this chart
+# ships no egress rule (module egress policies are declined).
+tag:
+  host: tag
+  port: 50052
+
+  # HOW LONG ONE REQUEST TO tag MAY WAIT, in whole seconds (ADR-0925 Q-C1,
+  # ADR-1019). The binary has NO compiled-in default (ADR-0569); this explicit
+  # default is the only place 15 lives, and `chart/values.schema.json` makes
+  # the key `required`, bounded 15..=59: the binary accepts dial's 14..=59,
+  # and the schema raises the floor to 15 so this hop stays strictly above
+  # tag's own hop to tag-db (ADR-1006).
+  #
+  # 15, NOT 14 (plans/the-memory-module.md, "Request bounds"): this hop must
+  # sit above tag's own hop to tag-db (`tagDb.requestTimeoutSeconds`, 14), so
+  # the innermost component reports the real fault (ADR-1006). It is a
+  # CEILING: each tag call takes the lesser of this and what the caller's own
+  # `grpc-timeout` has left (ADR-1019), so a write's tag call and its memory-db
+  # call together never outlast the gateway's deadline.
+  requestTimeoutSeconds: 15
+
+  # The TRANSPORT to tag, the same shape as `memoryDb.tls` above and read the
+  # same way: `enabled` ships no default (ADR-0845), the CA is a Secret and a
+  # key (D80), `domain` is empty unless tag's certificate names something
+  # other than `tag.host`, and the client identity is its own lever.
+  tls:
+    # The Secret holding the authority that signed tag's serving certificate.
+    caSecret: tag-tls
+    caSecretKey: ca.crt
+    domain: ""
+    # WHO THIS SERVICE SAYS IT IS WHEN IT DIALS tag (ADR-0516). Empty: turning
+    # `enabled` on encrypts the hop and presents no identity.
+    clientCertSecret: ""
+    clientCertSecretKey: tls.crt
+    clientKeySecretKey: tls.key
+
+# The TRANSPORT THIS SERVICE SERVES, which is the other half of `memoryDb.tls`
+# above: that one encrypts the hop this pod DIALS, this one encrypts the hop the
+# gateway dials to reach this pod. Both halves have to exist before either is
+# worth turning on, which is why they ship in consecutive changes and default
+# off in both.
+#
+# PATHS AND A FLAG, NEVER AN ISSUER-SPECIFIC RESOURCE (D80) — the same shape
+# `memoryDb.tls` uses, for the same reason. The chart names a Secret and the keys
+# inside it, and the binary is handed two file paths. In the reference
+# deployment cert-manager writes that Secret; on EKS a Secret assembled by hand
+# produces something neither the chart nor the binary can tell apart. Nothing
+# here requires a CRD, an issuer or a mesh.
+tls:
+  # NO DEFAULT HERE ANY MORE (ADR-0845, C-SVb). `enabled` used to ship
+  # `false`, and the binary's own compiled-in default agreed with it;
+  # ADR-0845 deleted that default from the binary, so a chart default would
+  # be the one compiled-in default this knob has left — invisible at the
+  # point of use and wrong the day somebody relies on it.
+  # `chart/values.schema.json` marks the key `required`, so an adopter who
+  # omits it meets a render-time refusal naming `tls.enabled` rather than a
+  # listener that silently opens in cleartext. `chart/ci/values.yaml` sets it
+  # `true` so every shared gate that lints or renders this chart offline
+  # still has a value to coalesce.
+  #
+  # THE CUT-OVER ITSELF IS STILL A SEPARATE, REVERTIBLE CHOICE. Turning this
+  # on alone breaks every caller still dialling in cleartext, so it moves
+  # together with the callers' own flags, once certificates exist. The same
+  # discipline the attestation cut-over used.
+  #
+  # THERE IS NO SILENT MIDDLE STATE. `true` with a certificate that is missing,
+  # undecodable, or not the partner of its key fails at boot naming the file.
+  # The process NEVER opens a plaintext listener because TLS configuration
+  # failed. `false` with a certificate still configured is the reverted state,
+  # and memory logs a warning saying it is listening in cleartext, so nobody has
+  # to infer it.
+  #
+  # The Secret holding this service's OWN certificate and its private key.
+  #
+  # A `kubernetes.io/tls` Secret is what an issuer writes, and it carries
+  # `tls.crt`, `tls.key` and usually `ca.crt` together. A CALLER mounts only the
+  # `ca.crt` out of its upstream's Secret — `memoryDb.tls.caSecret` above names
+  # memory-db's — while this pod mounts the certificate and the key out of its
+  # own. One object per service, read differently by each side.
+  #
+  # AN EMPTY VALUE IS A LEGITIMATE DEPLOYMENT RATHER THAN A MISSING ONE. It is
+  # what every deployment looks like until the cut-over, and `enabled: false` is
+  # what makes it legitimate. The requirement is CONDITIONAL — the template asks
+  # for this only when the flag is set — because a chart that demanded a Secret
+  # nobody has issued yet would fail to install on a cluster running perfectly
+  # well without one.
+  #
+  # NOT A PEM PASTED INTO THIS FILE, and the reason is stronger than it is for a
+  # CA bundle: this Secret holds a PRIVATE KEY. It also rotates, and a copy in
+  # git is correct only until the rotation nobody remembered to follow.
+  certSecret: memory-tls
+  # The keys inside that Secret holding the certificate and the private key.
+  # They are mounted as `tls.crt` and `tls.key`.
+  #
+  # Named rather than assumed: those are what a `kubernetes.io/tls` Secret uses,
+  # and a Secret assembled by hand for a deployment cert-manager does not run in
+  # is free to call them something else.
+  certSecretKey: tls.crt
+  keySecretKey: tls.key
+
+# THE LISTENER'S PROTOCOL LIMITS (ADR-1006). Chart values with stated
+# defaults, not constants: adopters size clusters differently, so a limit
+# belongs where an operator can change it. Each renders into a `LISTEN_*`
+# variable, and the binary has NO compiled-in default for any of them
+# (ADR-0569): an absent, non-numeric or out-of-range value refuses the boot
+# naming the variable and the key below.
+#
+# THE RANGES ARE `yadgar-lifecycle`'s (`ServerLimits::*`), and
+# `values.schema.json` states the same ones; `tests/chart_server_limits.rs`
+# holds the schema and these defaults to the pinned crate. The keepalive
+# timeout must also sit below the interval, a cross-key rule the schema cannot
+# express, so `templates/render-checks.yaml` refuses it by name.
+#
+# A NEW BLOCK, because this chart had no `server:` block before; the leaves are
+# camelCase with a unit suffix, as `memoryDb.requestTimeoutSeconds` is.
+#
+# `maxConnectionAgeSeconds` (ADR-1006, 30 min) is read by `yadgar-lifecycle`
+# from v0.4.0 on; older releases ignore the variable it renders (yaadgaar #417).
+server:
+  limits:
+    # Concurrent HTTP/2 streams one connection may open. 1..=10000.
+    maxConcurrentStreams: 256
+    # How often an idle connection is PINGed, in seconds. 1..=3600.
+    keepaliveIntervalSeconds: 30
+    # How long a PING may go unanswered before the connection is closed, in
+    # seconds. 1..=600, and below `keepaliveIntervalSeconds`.
+    keepaliveTimeoutSeconds: 10
+    # The largest HTTP/2 header list a request may carry, in bytes.
+    # 1024..=1048576.
+    maxHeaderListBytes: 16384
+    # How long a connection lives before the server sends GOAWAY, in seconds
+    # (30 min). 1..=86400.
+    maxConnectionAgeSeconds: 1800
+
+# HOW A RENEWED CERTIFICATE ACTUALLY REACHES THE PROCESS.
+#
+# Every certificate above is read ONCE, when the listener is built or the dial is
+# made, and tonic cannot swap a running server's TLS configuration. cert-manager
+# renews 30 days before expiry and kubelet refreshes the mounted files — each
+# Secret is mounted as a DIRECTORY rather than with subPath precisely so it does —
+# but the process would go on using its day-0 material until something restarted
+# it (ADR-0523).
+#
+# So memory hashes the TLS files it read at boot — the serving certificate, its key,
+# the CA bundle memory-db is verified against, and the client certificate and key
+# memory presents to memory-db — and when one of them changes it logs which, and the
+# old and new fingerprint, waits out this pod's splay, drains, and exits 0.
+# Kubelet restarts the container and the new process reads the fresh files.
+#
+# THE CLIENT CERTIFICATE IS WHAT THIS MATTERS MOST FOR. ADR-0516 records that an
+# expired client leaf STOPS a hop rather than weakening it, so a process that read
+# it once and never again works perfectly until its expiry date and then cannot
+# reach its own store. The serving leaf degrades what callers see; this one takes
+# the hop away.
+#
+# A HASH RATHER THAN A MODIFICATION TIME, and that is not a detail. Kubelet
+# rotates a mounted Secret by renaming a new `..data` symlink over the old one, so
+# every path resolves to a new inode with a new mtime on EVERY resync, changed or
+# not. An mtime check restarts both replicas for nothing.
+#
+# THE FAILURE MODE IS THE POINT: if the watcher dies you get the old behaviour,
+# never worse. `yadgar_tls_certificate_not_after_seconds` is the other half — it
+# reports the expiry of the certificates this process actually loaded, one series
+# each, told apart by a `kind` label carrying `serving` or `client`. So a watcher
+# that stopped working is still visible as a leaf ageing out.
+#
+# THE WATCHER NO LONGER IDLES ON A DEFAULT INSTALL, and this paragraph used to
+# say it did. With everything above off the watch set used to be empty and
+# nothing was polled; since the mounted configuration document joined the set
+# unconditionally (step 2a, ADR-0569, ADR-0570), every pod polls
+# `shared/shared.yaml` on any install and will drain and exit when an operator
+# edits it. That is ADR-0523 working, not a fault.
+
+# D68: scale on CONCURRENCY, not CPU. A -db waits on MariaDB and a logic service
+# waits on its -db, so both saturate at low CPU — a CPU-driven HPA stays quiet
+# exactly when the system is in trouble.
+#
+# The signal is call RATE per replica, read from D67's metrics. Rate rather than
+# a gauge because nothing tracks in-flight requests yet: rate is what the
+# instrumentation actually exposes today, and pretending otherwise would give a
+# scaler that reads nothing. Stated here rather than silently substituted.
+autoscaling:
+  # D80: KEDA's CRD is not something every adopter has installed. `false` here
+  # is the chart's own default so `helm template`/`helm install` succeed on a
+  # bare cluster; the reference deployment in yadgarhq/deploy sets this true
+  # (autoscaling.enabled=true in its values for this chart) to get the scaling
+  # behaviour described above.
+  enabled: false
+
+  # THE GROUP-AND-VERSION STRING THE RENDER CHECK NAMES, recorded here beside the
+  # toggle so an operator upgrade that moved the version turns the check red rather
+  # than silently weakening it. Read off KEDA at the version the estate pins,
+  # `yadgarhq/deploy`'s `infra/keda.yaml` — chart `keda` from
+  # https://kedacore.github.io/charts.
+  # `chart/templates/render-checks.yaml` passes the same string as a literal, because
+  # the suite reads the invocation's arguments off the template;
+  # `test_autoscaling.py::test_the_render_check_names_the_group_the_values_file_records`
+  # is the gate that keeps the two one.
+  #
+  # NAMED `kedaOperator` RATHER THAN `keda`, so one concept has one spelling inside one
+  # file. The `-db` charts record theirs at `database.mariadbOperator.apiVersion`, and
+  # the chart that carries both keys carries them in a SINGLE values file an adopter
+  # reads top to bottom. `<operator>Operator.apiVersion` is that one spelling.
+  kedaOperator:
+    apiVersion: keda.sh/v1alpha1
+  minReplicas: 2
+  # At least two, always (D55) — the floor is a correctness property, not a
+  # tuning knob: one replica makes a class of defect unreachable.
+  maxReplicas: 6
+  # Calls per second per replica before adding one.
+  threshold: "10"
+  prometheusAddress: http://prometheus-server.observability.svc.cluster.local
+
+# HOW LONG THIS POD STAYS ROUTABLE AFTER DELETION BEGINS (ledger 690). Kubelet
+# runs this sleep BEFORE it sends SIGTERM, so it buys the EndpointSlice removal
+# time to reach whatever routes here. It is spent INSIDE
+# `terminationGracePeriodSeconds` below, never added to it. The number `0`
+# renders no `lifecycle` block at all; the string "0" is refused (yaadgaar 639).
+# The reasoning, and why an `exec` of /bin/sleep is
+# not an option on a distroless image, is in `templates/deployment.yaml`.
+preStopSleepSeconds: 5
+
+# THE WHOLE BUDGET FOR A POD'S DEATH: the sleep above, then SIGTERM, then the
+# drain, then SIGKILL. 35 = 5 (sleep) + 25 (`yadgar_lifecycle::DRAIN_BUDGET`) +
+# 5 (the slack that constant's docstring reserves to log and exit). Kubelet
+# runs preStop before sending SIGTERM, so the sleep and the drain share one
+# clock. Lowering this below 30 (DRAIN_BUDGET + that slack, both owned by
+# lifecycle/src/drain.rs) breaks that crate's floor, not this chart's. The
+# number `0` renders nothing and returns the field to kubelet's 30s default.
+# The string "0" (`--set-string`) is refused: it would render an immediate
+# SIGKILL (yaadgaar 639).
+terminationGracePeriodSeconds: 35
+
+# THE ROLL. `maxUnavailable: 0` is the guarantee and `maxSurge: 1` is what pays
+# for it. Both are written out because the inherited default is 25% of the LIVE
+# replica count: 0/1 at two replicas, which is what this already does, but 1/2
+# once KEDA scales to `autoscaling.maxReplicas` — a capacity dip nobody chose.
+# `rollingUpdate: {}` returns the field to that default.
+rollingUpdate:
+  maxUnavailable: 0
+  maxSurge: 1
+
+# SPREAD THE REPLICAS OVER NODES, BUT NEVER AT THE COST OF A ROLL (ledger 691).
+# `ScheduleAnyway` is load-bearing rather than timid: `maxSurge: 1` above
+# briefly puts three pods on the reference cluster's two schedulable nodes, and
+# `DoNotSchedule` at `maxSkew: 1` would leave the surge pod Pending and hang the
+# rollout with no error. The `labelSelector` is deliberately NOT here — the
+# template writes `app: <chart name>` itself, because a selector that matches
+# nothing is a field that fails silently for the life of the chart. Set
+# `enabled: false` to render no constraint at all.
+topologySpread:
+  enabled: true
+  maxSkew: 1
+  topologyKey: kubernetes.io/hostname
+  whenUnsatisfiable: ScheduleAnyway
+
+networkPolicy:
+  enabled: false
+  clients: [gateway]
+  scrapeFrom: {}

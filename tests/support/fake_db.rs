@@ -1,0 +1,403 @@
+//! An in-process fake `memory-db`, served on loopback, and the wiring that
+//! points the REAL `memory` handlers at it and at the D51 `TagStub`.
+//!
+//! **STATEFUL, NOT SCRIPTED.** `assert_unknown_tag_proposed` reads the written
+//! record back through `memory`'s own `ReadMemory`, so a create must be
+//! readable by id, and an edit with mask `["tags"]` must change what is read
+//! back. The fake keeps rows in a map and applies a mask the way memory-db
+//! does for the paths these tests use. What `memory` must be held to is what
+//! it SENDS and what it does with the ANSWER, so every request is recorded,
+//! and any RPC can be made to answer a chosen status.
+//!
+//! `memory-db` itself is NOT a dependency: it carries sqlx, and D4 keeps sqlx
+//! out of this crate's tree, dev edges included (`tests/assembly.rs`).
+
+use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::net::TcpListener;
+use tokio_stream::wrappers::TcpListenerStream;
+use tonic::transport::{Channel, Server};
+use tonic::{Code, Request, Response, Status};
+use yadgar_dial::Deadline;
+use yadgar_memory::pb::yadgar::common::v1::Meta;
+use yadgar_memory::pb::yadgar::memory::v1 as db;
+use yadgar_memory::pb::yadgar::memory::v1::memory_db_service_server::{
+    MemoryDbService, MemoryDbServiceServer,
+};
+use yadgar_memory::service::Memory;
+use yadgar_tag_contract::Stub;
+
+/// The ceiling each test channel is dialled with: dial's floor. Loopback
+/// answers in microseconds, so it never cuts a call that is not meant to be.
+pub const CEILING: Duration = Duration::from_secs(14);
+
+/// Every request the fake received, in arrival order.
+#[derive(Debug, Clone)]
+pub enum Seen {
+    Create(db::CreateMemoryRequest),
+    Update(db::UpdateMemoryRequest),
+    Get(db::GetMemoryRequest),
+    BatchGet(db::BatchGetMemoriesRequest),
+    List(db::ListMemoriesRequest),
+    Delete(db::DeleteMemoryRequest),
+}
+
+#[derive(Default)]
+struct State {
+    rows: BTreeMap<String, db::Memory>,
+    seen: Vec<Seen>,
+    /// Each call's RPC and the time its `grpc-timeout` gave, in arrival order.
+    timeouts: Vec<(&'static str, Option<Duration>)>,
+    faults: HashMap<&'static str, (Code, String)>,
+    /// What `ListMemories` answers when set: summaries and a token, passed
+    /// through as given.
+    list: Option<(Vec<db::MemorySummary>, String)>,
+    next: u64,
+}
+
+/// A handle on the fake's state, kept by the test.
+#[derive(Clone, Default)]
+pub struct FakeDb(Arc<Mutex<State>>);
+
+impl FakeDb {
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Every request so far.
+    pub fn seen(&self) -> Vec<Seen> {
+        self.state().seen.clone()
+    }
+
+    /// How many requests reached the fake.
+    pub fn calls(&self) -> usize {
+        self.state().seen.len()
+    }
+
+    /// The `CreateMemory` requests so far.
+    pub fn creates(&self) -> Vec<db::CreateMemoryRequest> {
+        self.seen()
+            .into_iter()
+            .filter_map(|s| match s {
+                Seen::Create(r) => Some(r),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The `UpdateMemory` requests so far.
+    pub fn updates(&self) -> Vec<db::UpdateMemoryRequest> {
+        self.seen()
+            .into_iter()
+            .filter_map(|s| match s {
+                Seen::Update(r) => Some(r),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The `ListMemories` requests so far.
+    pub fn lists(&self) -> Vec<db::ListMemoriesRequest> {
+        self.seen()
+            .into_iter()
+            .filter_map(|s| match s {
+                Seen::List(r) => Some(r),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Answer `rpc` (`"CreateMemory"`, `"UpdateMemory"`, ...) with this status.
+    pub fn fail(&self, rpc: &'static str, code: Code, message: &str) {
+        self.state().faults.insert(rpc, (code, message.to_string()));
+    }
+
+    /// Store a row as memory-db would have, and return its id.
+    pub fn seed(&self, tags: &[&str]) -> String {
+        let mut state = self.state();
+        state.next += 1;
+        let id = format!("yadgar:memory:seeded-{}", state.next);
+        let memory = db::Memory {
+            meta: Some(Meta {
+                id: id.clone(),
+                version: 1,
+                ..Default::default()
+            }),
+            content: "seeded".into(),
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            ..Default::default()
+        };
+        state.rows.insert(id.clone(), memory);
+        id
+    }
+
+    /// Make `ListMemories` answer these summaries and this token.
+    pub fn list_answers(&self, summaries: Vec<db::MemorySummary>, token: &str) {
+        self.state().list = Some((summaries, token.to_string()));
+    }
+
+    /// The `grpc-timeout` the first call of `rpc` arrived with.
+    pub fn timeout_of(&self, rpc: &str) -> Option<Duration> {
+        self.state()
+            .timeouts
+            .iter()
+            .find(|(r, _)| *r == rpc)
+            .and_then(|(_, t)| *t)
+    }
+
+    /// Every `GetMemory` request so far.
+    pub fn gets(&self) -> Vec<db::GetMemoryRequest> {
+        self.seen()
+            .into_iter()
+            .filter_map(|s| match s {
+                Seen::Get(r) => Some(r),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every `BatchGetMemories` request so far.
+    pub fn batch_gets(&self) -> Vec<db::BatchGetMemoriesRequest> {
+        self.seen()
+            .into_iter()
+            .filter_map(|s| match s {
+                Seen::BatchGet(r) => Some(r),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every `DeleteMemory` request so far.
+    pub fn deletes(&self) -> Vec<db::DeleteMemoryRequest> {
+        self.seen()
+            .into_iter()
+            .filter_map(|s| match s {
+                Seen::Delete(r) => Some(r),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn record<T>(&self, rpc: &'static str, request: &Request<T>, seen: Seen) -> Result<(), Status> {
+        let timeout = Deadline::of(request).remaining();
+        let mut state = self.state();
+        state.timeouts.push((rpc, timeout));
+        state.seen.push(seen);
+        match state.faults.get(rpc) {
+            Some((code, message)) => Err(Status::new(*code, message.clone())),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Apply the masked fields of `from` to `to`, for the paths these tests use.
+fn apply(to: &mut db::Memory, from: db::Memory, paths: &[String]) {
+    for path in paths {
+        match path.as_str() {
+            "content" => to.content.clone_from(&from.content),
+            "tags" => to.tags.clone_from(&from.tags),
+            "source_path" => to.source_path.clone_from(&from.source_path),
+            "provenance_agent" => to.provenance_agent.clone_from(&from.provenance_agent),
+            "is_anchor" => to.is_anchor = from.is_anchor,
+            "anchor_reason" => to.anchor_reason.clone_from(&from.anchor_reason),
+            "valid_until" => to.valid_until = from.valid_until,
+            _ => {}
+        }
+    }
+}
+
+fn summary(m: &db::Memory) -> db::MemorySummary {
+    let meta = m.meta.clone().unwrap_or_default();
+    db::MemorySummary {
+        id: meta.id,
+        version: meta.version,
+        tags: m.tags.clone(),
+        ..Default::default()
+    }
+}
+
+#[tonic::async_trait]
+impl MemoryDbService for FakeDb {
+    async fn create_memory(
+        &self,
+        request: Request<db::CreateMemoryRequest>,
+    ) -> Result<Response<db::CreateMemoryResponse>, Status> {
+        self.record(
+            "CreateMemory",
+            &request,
+            Seen::Create(request.get_ref().clone()),
+        )?;
+        let req = request.into_inner();
+        let mut state = self.state();
+        state.next += 1;
+        let mut memory = req.memory.unwrap_or_default();
+        let mut meta = memory.meta.take().unwrap_or_default();
+        meta.id = format!("yadgar:memory:{}", state.next);
+        meta.version = 1;
+        memory.meta = Some(meta.clone());
+        state.rows.insert(meta.id.clone(), memory);
+        Ok(Response::new(db::CreateMemoryResponse { meta: Some(meta) }))
+    }
+
+    async fn update_memory(
+        &self,
+        request: Request<db::UpdateMemoryRequest>,
+    ) -> Result<Response<db::UpdateMemoryResponse>, Status> {
+        self.record(
+            "UpdateMemory",
+            &request,
+            Seen::Update(request.get_ref().clone()),
+        )?;
+        let req = request.into_inner();
+        let mut state = self.state();
+        let row = state
+            .rows
+            .get_mut(&req.id)
+            .ok_or_else(|| Status::failed_precondition("UPDATE_REFUSED"))?;
+        let paths = req.update_mask.map(|m| m.paths).unwrap_or_default();
+        apply(row, req.memory.unwrap_or_default(), &paths);
+        let meta = row.meta.get_or_insert_with(Meta::default);
+        meta.version += 1;
+        Ok(Response::new(db::UpdateMemoryResponse {
+            meta: Some(meta.clone()),
+        }))
+    }
+
+    async fn get_memory(
+        &self,
+        request: Request<db::GetMemoryRequest>,
+    ) -> Result<Response<db::GetMemoryResponse>, Status> {
+        self.record("GetMemory", &request, Seen::Get(request.get_ref().clone()))?;
+        let req = request.into_inner();
+        let memory = self
+            .state()
+            .rows
+            .get(&req.id)
+            .cloned()
+            .ok_or_else(|| Status::not_found("no such memory"))?;
+        Ok(Response::new(db::GetMemoryResponse {
+            memory: Some(memory),
+        }))
+    }
+
+    async fn batch_get_memories(
+        &self,
+        request: Request<db::BatchGetMemoriesRequest>,
+    ) -> Result<Response<db::BatchGetMemoriesResponse>, Status> {
+        self.record(
+            "BatchGetMemories",
+            &request,
+            Seen::BatchGet(request.get_ref().clone()),
+        )?;
+        let req = request.into_inner();
+        let state = self.state();
+        let memories = req
+            .ids
+            .iter()
+            .filter_map(|id| state.rows.get(id).cloned())
+            .collect();
+        Ok(Response::new(db::BatchGetMemoriesResponse { memories }))
+    }
+
+    async fn delete_memory(
+        &self,
+        request: Request<db::DeleteMemoryRequest>,
+    ) -> Result<Response<db::DeleteMemoryResponse>, Status> {
+        self.record(
+            "DeleteMemory",
+            &request,
+            Seen::Delete(request.get_ref().clone()),
+        )?;
+        let req = request.into_inner();
+        self.state().rows.remove(&req.id);
+        Ok(Response::new(db::DeleteMemoryResponse {}))
+    }
+
+    async fn list_memories(
+        &self,
+        request: Request<db::ListMemoriesRequest>,
+    ) -> Result<Response<db::ListMemoriesResponse>, Status> {
+        self.record(
+            "ListMemories",
+            &request,
+            Seen::List(request.get_ref().clone()),
+        )?;
+        let state = self.state();
+        let (memories, next_page_token) = match &state.list {
+            Some((summaries, token)) => (summaries.clone(), token.clone()),
+            None => (state.rows.values().map(summary).collect(), String::new()),
+        };
+        Ok(Response::new(db::ListMemoriesResponse {
+            memories,
+            next_page_token,
+        }))
+    }
+}
+
+/// Bind FIRST, then serve the bound listener: picking a port and reopening it
+/// leaves a window in which something else takes it.
+pub async fn loopback() -> (TcpListener, SocketAddr) {
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("a loopback port");
+    let addr = listener.local_addr().expect("its address");
+    (listener, addr)
+}
+
+/// Serve `db` on loopback and return its address.
+pub async fn serve(db: FakeDb) -> SocketAddr {
+    let (listener, addr) = loopback().await;
+    tokio::spawn(async move {
+        let _ = Server::builder()
+            .add_service(MemoryDbServiceServer::new(db))
+            .serve_with_incoming(TcpListenerStream::new(listener))
+            .await;
+    });
+    addr
+}
+
+/// A cleartext channel to a loopback port, through the same
+/// `upstream::connect` `main` uses.
+pub async fn channel(port: u16) -> Channel {
+    yadgar_memory::upstream::connect("127.0.0.1", port, None, CEILING)
+        .await
+        .expect("a loopback dial")
+}
+
+/// The port of a URI the contract stub hands out, `http://127.0.0.1:<port>`.
+pub fn port_of(endpoint: &str) -> u16 {
+    endpoint
+        .rsplit(':')
+        .next()
+        .and_then(|p| p.parse().ok())
+        .expect("the stub's endpoint ends in a port")
+}
+
+/// The real `memory` handlers over `db` and the tag service at `endpoint`.
+pub async fn memory_over(db: &FakeDb, endpoint: &str) -> Memory {
+    let addr = serve(db.clone()).await;
+    Memory::new(
+        channel(addr.port()).await,
+        CEILING,
+        channel(port_of(endpoint)).await,
+        CEILING,
+    )
+}
+
+/// The real `memory` handlers, wired to a fresh fake memory-db and a fresh
+/// D51 `TagStub`.
+pub struct Rig {
+    pub memory: Memory,
+    pub db: FakeDb,
+    pub stub: Stub,
+}
+
+pub async fn rig() -> Rig {
+    let db = FakeDb::default();
+    let stub = Stub::start().await.expect("the tag stub starts");
+    let memory = memory_over(&db, &stub.endpoint()).await;
+    Rig { memory, db, stub }
+}

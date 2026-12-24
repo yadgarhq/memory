@@ -1,0 +1,514 @@
+{{/*
+EVERY RENDER CHECK THIS CHART DECLARES, IN ONE FILE, AND THE FILE RENDERS NOTHING.
+
+ONE CHECK PER OPERATOR, NOT ONE PER KIND. `autoscaling.enabled` renders one kind
+today, so the two counts happen to be equal here — they are not the same rule, and
+the number this chart asserts is the number of CHECKS.
+`scripts/tests/test_render_checks.py` counts the checks DECLARED here and asserts
+that number, so a check deleted from this file reddens the suite on the count rather
+than letting it quietly exercise one fewer.
+
+THE FILENAME DOES NOT BEGIN WITH AN UNDERSCORE, AND THAT IS LOAD-BEARING. helm
+treats `templates/_*` as partials and never renders them, so a `fail` that lived
+only in `_require_api.tpl` would never fire. The definition is a partial; the CALL
+has to sit in a rendered template. Do not tidy the two into one file.
+
+THE GROUP IS THE OPERATOR'S OWN. `keda.sh/v1alpha1` is registered by KEDA and by
+nothing else, so there is no sibling specification a check could name by mistake —
+unlike the Gateway API, which several implementations register. The string is a
+LITERAL here because `scripts/tests/test_render_checks.py` reads these arguments off
+the template to count and exercise the checks; it is RECORDED a second time in
+`values.yaml` under `autoscaling.kedaOperator.apiVersion`, beside the toggle, and the
+gate that keeps the two one is
+`test_autoscaling.py::test_the_render_check_names_the_group_the_values_file_records`.
+
+THIS CHART DECLARES NO GATEWAY API CHECK, and that absence is a decision rather than
+an omission. A render check may only ever sit behind a default-false toggle, and
+`gateway.enabled` is the one toggle in this estate that is true by default — a check
+behind it would refuse every offline render in the estate. The rule is about the
+toggle's DEFAULT, not about the API group.
+
+THE TOGGLE IS OPT-IN, which is what makes this check legal at all: `Has` is false for
+every CRD-backed group with no cluster, so a check reachable at the defaults would
+refuse every offline render.
+*/}}
+{{/*
+THE SHAPE OF `autoscaling` AND `autoscaling.enabled`, REFUSED BEFORE THIS CHECK READS
+THEM (ledger 1135).
+
+`{{- if .Values.autoscaling.enabled }}` BELOW, AND `templates/scaledobject.yaml`'s
+own gate, are BARE TRUTHINESS TESTS, which are FAIL-OPEN on a string. Measured on
+helm 3.20.2 and 4.3.0, identically:
+
+  false, 0, null, {}, []   render no ScaledObject
+  true                     renders one
+  "false", "no", "true", 1 render one
+
+So `autoscaling.enabled: "false"` — which reads as OFF to any human, and is what a
+`--set-string`, a templated overlay or a quoted values file produces — CREATES A
+SCALEDOBJECT. ADR-0797 is the governing rule for this arm: a values key a helm
+condition reads, and that this chart DECLARES, is validated with `kindIs "bool"` ON
+THE RAW VALUE, `hasKey` first because `kindOf` cannot tell a deleted key from an
+absent one.
+
+ONE LEVEL UP, `autoscaling` ITSELF IS READ AS A BLOCK, NOT A TOGGLE, by both this
+check and `templates/scaledobject.yaml`. Measured: a values file setting
+`autoscaling: "x"` crashes `templates/scaledobject.yaml` with a raw Go template
+error naming no key at all, because `.enabled` cannot be read off a non-map.
+ADR-0794 is the governing rule for THIS arm: shape is tested with `kindIs "map"`
+ON THE RAW VALUE, `hasKey` first, for the same reason.
+
+ADR-0850 is why BOTH templates need their own copy of this: a `fail` here aborts the
+whole render, but which template's unguarded read panics first is not under this
+chart's control (measured: `scaledobject.yaml` panics before this file's `fail` is
+ever reached), so `templates/scaledobject.yaml` carries its own `kindIs "map"` guard
+rather than relying on this one running first.
+
+THE REFUSAL TEXT MAY NOT QUOTE THE RAISE TEXT IT REPLACES (ADR-0794) — a refusal and
+a raise both exit 1, so the message is the only thing that tells them apart.
+`scripts/tests/test_render_checks.py` holds the banned markers in one place and
+reads this whole file for them; the nine-shape table beside it is the gate on this
+block.
+*/}}
+{{- if not (hasKey .Values "autoscaling") }}
+{{- fail (join "" (list
+      "memory: `autoscaling` is absent from the values, so `autoscaling.enabled` cannot be read. "
+      "Helm deletes a null-valued key that a chart in the tree declares, and restores no "
+      "default, so a values file writing `autoscaling:` with no value leaves this chart with "
+      "nothing under it. Write the keys you mean, or omit `autoscaling` entirely and this "
+      "chart's own defaults apply.")) }}
+{{- end }}
+{{- if not (kindIs "map" .Values.autoscaling) }}
+{{- fail (printf (join "" (list
+      "memory: `autoscaling` must be a map and is %s (%s). `autoscaling.enabled` is read from "
+      "inside it, and a non-map here crashes the template with a raw Go error naming no key "
+      "at all. Write `autoscaling:` as a block, with `enabled: true` or `enabled: false` "
+      "inside it."))
+      (kindOf .Values.autoscaling) (toJson .Values.autoscaling)) }}
+{{- end }}
+{{- if not (hasKey .Values.autoscaling "enabled") }}
+{{- fail (join "" (list
+      "memory: `autoscaling.enabled` is absent. This chart's `values.yaml` declares it false, so "
+      "it is missing only when a values file wrote `enabled:` with NO VALUE — helm deletes a "
+      "null-valued key a chart declares and restores no default. Write `autoscaling.enabled: "
+      "false` to leave autoscaling off, or `true` to turn it on.")) }}
+{{- end }}
+{{- if not (kindIs "bool" .Values.autoscaling.enabled) }}
+{{- fail (printf (join "" (list
+      "memory: `autoscaling.enabled` must be true or false and is %s (%s). A string, number, map "
+      "or list here is not a toggle: the template gates on bare truthiness, so \"false\", "
+      "\"no\", \"true\" and 1 all CREATE a ScaledObject while {}, 0 and [] do not, and nothing "
+      "tells you which one you wrote. Write the bare word `true` or `false`."))
+      (kindOf .Values.autoscaling.enabled) (toJson .Values.autoscaling.enabled)) }}
+{{- end }}
+{{- if .Values.autoscaling.enabled }}
+{{- include "memory.require-api" (dict
+      "context" $
+      "apiVersion" "keda.sh/v1alpha1"
+      "operator" "KEDA"
+      "toggle" "autoscaling.enabled") }}
+{{- end }}
+
+{{/*
+THE SHAPE OF `tls.enabled`, `memoryDb.tls.enabled` AND `tag.tls.enabled`, REFUSED BEFORE
+`templates/deployment.yaml` CAN RENDER THEM (ADR-0845, C-SVb).
+
+`templates/deployment.yaml` now renders `LISTEN_TLS_ENABLED` and
+`MEMORY_DB_TLS_ENABLED` UNCONDITIONALLY — ADR-0845 deleted the binary's
+compiled-in default for both, so the chart can no longer skip either
+variable when TLS is "off"; it must always say which one it means, as
+`ternary "1" "0" .Values.tls.enabled` (and the same for `memoryDb.tls.enabled`).
+A BARE `.Values.tls.enabled` read is FAIL-OPEN on a string exactly as
+`autoscaling.enabled` above: `tls.enabled: "false"` reads as off to any
+human, and under Go template truthiness a non-empty string is truthy, so
+`ternary` would hand the pod LISTEN_TLS_ENABLED="1" for a value every reader
+believes turned TLS off. This is the same two-part guard every other toggle
+here carries: `hasKey` before `kindIs`, because `kindOf` answers `invalid`
+for a deleted key and for an absent one alike and cannot tell them apart.
+
+`tls` AND `memoryDb.tls` ARE GUARDED FIRST, the same `hasKey` then `kindIs "map"`
+idiom as `autoscaling`: `certSecret`, `certSecretKey`, `keySecretKey` and the
+`clientAuth`, `clientCaSecret` and `clientCaSecretKey` (B-U5) all live
+under `tls`; `caSecret`, `caSecretKey`, `domain`, `clientCertSecret`,
+`clientCertSecretKey` and `clientKeySecretKey` all live under `memoryDb.tls`.
+
+`templates/deployment.yaml` CARRIES ITS OWN `kindIs "map"` GUARD on the same
+reads, the same defence `templates/scaledobject.yaml` carries for
+`autoscaling.enabled` — the refusal below is reached only once that guard has
+already kept the read safe, whichever of the two templates helm reaches first.
+
+UNLIKE `autoscaling.enabled`, THIS GUARD HAS NO TRAILING
+`include "memory.require-api"`: TLS needs no CRD-backed operator at render
+time, only a Secret, so there is no API-availability check to chain after the
+shape is proved sound.
+*/}}
+{{- if not (hasKey .Values "tls") }}
+{{- fail (join "" (list
+      "memory: `tls` is absent from the values, so `tls.enabled` cannot be read. "
+      "Helm deletes a null-valued key that a chart in the tree declares, and "
+      "restores no default, so a values file writing `tls:` with no value leaves "
+      "this chart with nothing under it. Write the keys you mean: `tls.enabled` "
+      "has no default (ADR-0845) and must be `true` or `false`.")) }}
+{{- end }}
+{{- if not (kindIs "map" .Values.tls) }}
+{{- fail (printf (join "" (list
+      "memory: `tls` must be a map and is %s (%s). `enabled`, `certSecret`, "
+      "`certSecretKey` and `keySecretKey` all live under it, so a string, number "
+      "or list here cannot be read. Write the block this chart's `values.yaml` "
+      "declares."))
+      (kindOf .Values.tls) (toJson .Values.tls)) }}
+{{- end }}
+{{- if not (hasKey .Values.tls "enabled") }}
+{{- fail (join "" (list
+      "memory: `tls.enabled` is absent. ADR-0845 gives this knob no compiled-in "
+      "default: an absent or nulled value is a choice this chart cannot make for "
+      "an adopter. Write `tls.enabled: true` to serve this listener over TLS, or "
+      "`false` to leave it in cleartext.")) }}
+{{- end }}
+{{- if not (kindIs "bool" .Values.tls.enabled) }}
+{{- fail (printf (join "" (list
+      "memory: `tls.enabled` must be true or false and is %s (%s). A string, "
+      "number, map or list here is not a toggle: the chart renders "
+      "LISTEN_TLS_ENABLED from it unconditionally, so a quoted or typed value "
+      "would be misread rather than refused until the pod either fails to boot "
+      "or serves the wrong transport. Write the bare word `true` or `false`."))
+      (kindOf .Values.tls.enabled) (toJson .Values.tls.enabled)) }}
+{{- end }}
+{{- if not (hasKey .Values "memoryDb") }}
+{{- fail (join "" (list
+      "memory: `memoryDb` is absent from the values, so `memoryDb.tls.enabled` cannot "
+      "be read. Helm deletes a null-valued key that a chart in the tree "
+      "declares, and restores no default, so a values file writing `memoryDb:` "
+      "with no value leaves this chart with nothing under it. Write the keys "
+      "you mean: `memoryDb.tls.enabled` has no default (ADR-0845) and must be "
+      "`true` or `false`.")) }}
+{{- end }}
+{{- if not (kindIs "map" .Values.memoryDb) }}
+{{- fail (printf (join "" (list
+      "memory: `memoryDb` must be a map and is %s (%s). `host`, `port` and `tls` "
+      "all live under it, so a string, number or list here cannot be read. "
+      "Write the block this chart's `values.yaml` declares."))
+      (kindOf .Values.memoryDb) (toJson .Values.memoryDb)) }}
+{{- end }}
+{{- if not (hasKey .Values.memoryDb "tls") }}
+{{- fail (join "" (list
+      "memory: `memoryDb.tls` is absent from the values, so `memoryDb.tls.enabled` "
+      "cannot be read. Helm deletes a null-valued key that a chart in the tree "
+      "declares, and restores no default, so a values file writing `memoryDb: "
+      "{tls:}` with no value leaves this chart with nothing under it. Write "
+      "the keys you mean: `memoryDb.tls.enabled` has no default (ADR-0845) and "
+      "must be `true` or `false`.")) }}
+{{- end }}
+{{- if not (kindIs "map" .Values.memoryDb.tls) }}
+{{- fail (printf (join "" (list
+      "memory: `memoryDb.tls` must be a map and is %s (%s). `enabled`, `caSecret`, "
+      "`caSecretKey` and `domain` all live under it, so a string, number or "
+      "list here cannot be read. Write the block this chart's `values.yaml` "
+      "declares."))
+      (kindOf .Values.memoryDb.tls) (toJson .Values.memoryDb.tls)) }}
+{{- end }}
+{{- if not (hasKey .Values.memoryDb.tls "enabled") }}
+{{- fail (join "" (list
+      "memory: `memoryDb.tls.enabled` is absent. ADR-0845 gives this knob no "
+      "compiled-in default: an absent or nulled value is a choice this chart "
+      "cannot make for an adopter. Write `memoryDb.tls.enabled: true` to dial "
+      "memory-db over TLS, or `false` to leave it in cleartext.")) }}
+{{- end }}
+{{- if not (kindIs "bool" .Values.memoryDb.tls.enabled) }}
+{{- fail (printf (join "" (list
+      "memory: `memoryDb.tls.enabled` must be true or false and is %s (%s). A "
+      "string, number, map or list here is not a toggle: the chart renders "
+      "MEMORY_DB_TLS_ENABLED from it unconditionally, so a quoted or typed value "
+      "would be misread rather than refused until the pod either fails to boot "
+      "or dials the wrong transport. Write the bare word `true` or `false`."))
+      (kindOf .Values.memoryDb.tls.enabled) (toJson .Values.memoryDb.tls.enabled)) }}
+{{- end }}
+{{- if not (hasKey .Values "tag") }}
+{{- fail (join "" (list
+      "memory: `tag` is absent from the values, so `tag.tls.enabled` cannot "
+      "be read. Helm deletes a null-valued key that a chart in the tree "
+      "declares, and restores no default, so a values file writing `tag:` "
+      "with no value leaves this chart with nothing under it. Write the keys "
+      "you mean: `tag.tls.enabled` has no default (ADR-0845) and must be "
+      "`true` or `false`.")) }}
+{{- end }}
+{{- if not (kindIs "map" .Values.tag) }}
+{{- fail (printf (join "" (list
+      "memory: `tag` must be a map and is %s (%s). `host`, `port` and `tls` "
+      "all live under it, so a string, number or list here cannot be read. "
+      "Write the block this chart's `values.yaml` declares."))
+      (kindOf .Values.tag) (toJson .Values.tag)) }}
+{{- end }}
+{{- if not (hasKey .Values.tag "tls") }}
+{{- fail (join "" (list
+      "memory: `tag.tls` is absent from the values, so `tag.tls.enabled` "
+      "cannot be read. Helm deletes a null-valued key that a chart in the tree "
+      "declares, and restores no default, so a values file writing `tag: "
+      "{tls:}` with no value leaves this chart with nothing under it. Write "
+      "the keys you mean: `tag.tls.enabled` has no default (ADR-0845) and "
+      "must be `true` or `false`.")) }}
+{{- end }}
+{{- if not (kindIs "map" .Values.tag.tls) }}
+{{- fail (printf (join "" (list
+      "memory: `tag.tls` must be a map and is %s (%s). `enabled`, `caSecret`, "
+      "`caSecretKey` and `domain` all live under it, so a string, number or "
+      "list here cannot be read. Write the block this chart's `values.yaml` "
+      "declares."))
+      (kindOf .Values.tag.tls) (toJson .Values.tag.tls)) }}
+{{- end }}
+{{- if not (hasKey .Values.tag.tls "enabled") }}
+{{- fail (join "" (list
+      "memory: `tag.tls.enabled` is absent. ADR-0845 gives this knob no "
+      "compiled-in default: an absent or nulled value is a choice this chart "
+      "cannot make for an adopter. Write `tag.tls.enabled: true` to dial "
+      "tag over TLS, or `false` to leave it in cleartext.")) }}
+{{- end }}
+{{- if not (kindIs "bool" .Values.tag.tls.enabled) }}
+{{- fail (printf (join "" (list
+      "memory: `tag.tls.enabled` must be true or false and is %s (%s). A "
+      "string, number, map or list here is not a toggle: the chart renders "
+      "TAG_TLS_ENABLED from it unconditionally, so a quoted or typed value "
+      "would be misread rather than refused until the pod either fails to boot "
+      "or dials the wrong transport. Write the bare word `true` or `false`."))
+      (kindOf .Values.tag.tls.enabled) (toJson .Values.tag.tls.enabled)) }}
+{{- end }}
+
+{{/*
+`tls.clientAuth` — REQUIRED WITH NO DEFAULT (B-U5, ADR-0854), and the client CA
+it needs.
+
+THE CONTRACT HALF OF K-8. The B-U5E expand (C-SVb) declared the key, accepted
+it when present and refused `optional`/`required` as "not enforced yet". The
+binary now reads LISTEN_TLS_CLIENT_AUTH through `yadgar-lifecycle`'s
+`ServerTls` and refuses its absence, so `templates/deployment.yaml` renders it
+UNCONDITIONALLY and this block refuses an absent key, with TLS on or off. The
+"not enforced yet" refusal is lifted: `optional` and `required` verify a
+caller's certificate against `tls.clientCaSecret`'s bundle.
+
+`chart/values.schema.json` lists `clientAuth` under `tls`'s `required`, so an
+ABSENT key is the schema's refusal first (K-3 accepts that pre-emption); the
+`hasKey` arm below is what holds where the schema does not run. A NULL survives
+`required` — `values.yaml` declares no `clientAuth`, so nothing deletes it on
+coalescing — and is refused by the `kindIs "string"` arm, by name.
+
+`kindIs "string"` GUARDS EVERY `eq`/`ne` BELOW, and it has to run FIRST. YAML
+1.1 reads a BARE `off` (no quotes) as the boolean `false`, so `eq` against it
+is a Go template type error ("incompatible types for comparison") rather than
+a clean refusal. The message says so by name: writing `clientAuth: "off"`
+quoted is the one-character fix.
+
+TWO MORE REFUSALS, each a boot refusal the binary would otherwise raise in a
+crash loop: a verifying mode on a cleartext listener (`tls.enabled: false`),
+and a verifying mode with no client CA Secret named. `clientCaSecret: ""`
+counts as unnamed — the mount's gate is its truthiness.
+*/}}
+{{- if and (kindIs "map" .Values.tls) (not (hasKey .Values.tls "clientAuth")) }}
+{{- fail (join "" (list
+      "memory: `tls.clientAuth` is absent. ADR-0854 gives this knob no compiled-in "
+      "default: the binary refuses to boot without LISTEN_TLS_CLIENT_AUTH, with "
+      "TLS on or off. Write the keys you mean: `tls.clientAuth` has no default "
+      "and must be \"off\" (callers present nothing), \"optional\" or "
+      "\"required\" (callers' certificates are verified against "
+      "`tls.clientCaSecret`).")) }}
+{{- end }}
+{{- if kindIs "map" .Values.tls }}
+{{- if not (kindIs "string" .Values.tls.clientAuth) }}
+{{- fail (printf (join "" (list
+      "memory: `tls.clientAuth` must be a quoted string (\"off\", \"optional\" "
+      "or \"required\") and is %s (%s). YAML reads a bare off as false: write "
+      "`clientAuth: \"off\"`."))
+      (kindOf .Values.tls.clientAuth) (toJson .Values.tls.clientAuth)) }}
+{{- end }}
+{{- if not (has .Values.tls.clientAuth (list "off" "optional" "required")) }}
+{{- fail (printf (join "" (list
+      "memory: `tls.clientAuth` must be `off`, `optional` or `required` "
+      "(ADR-0854) and is %s. The binary refuses any other value at boot."))
+      (toJson .Values.tls.clientAuth)) }}
+{{- end }}
+{{- if and (ne .Values.tls.clientAuth "off") (not .Values.tls.enabled) }}
+{{- fail (printf (join "" (list
+      "memory: `tls.clientAuth: %s` needs `tls.enabled: true`. A cleartext "
+      "listener cannot verify a client certificate, and the binary refuses "
+      "the pair at boot rather than ignore a security setting. Set "
+      "`tls.enabled: true`, or `tls.clientAuth: \"off\"`."))
+      .Values.tls.clientAuth) }}
+{{- end }}
+{{- if and (ne .Values.tls.clientAuth "off") (not .Values.tls.clientCaSecret) }}
+{{- fail (printf (join "" (list
+      "memory: `tls.clientAuth: %s` verifies a caller's certificate, so it needs "
+      "the authority to verify it against: name the Secret holding that CA "
+      "bundle in `tls.clientCaSecret` (and its key in `tls.clientCaSecretKey`). "
+      "Without it the chart renders no LISTEN_TLS_CLIENT_CA_FILE and the "
+      "binary refuses to boot."))
+      .Values.tls.clientAuth) }}
+{{- end }}
+{{- end }}
+
+
+
+{{/*
+THE SHAPE OF `server.limits`, AND THE ONE RULE THE SCHEMA CANNOT STATE (ADR-1006;
+yaadgaar #218).
+
+`values.schema.json` bounds each of the five limits to the range `yadgar-lifecycle`
+enforces, types it `integer` and makes it `required`. Two things it cannot see:
+
+  - `server` or `server.limits` itself, deleted. This chart's `values.yaml` declares
+    the block, so an override of `server: null` DELETES it (helm deletes a null-valued
+    key a chart in the tree declares and restores no default), and a schema whose every
+    constraint sits under `server.limits` has nothing left to check. The ADR-0794 idiom
+    (`hasKey`, then `kindIs "map"`) refuses it here with a sentence naming the key,
+    before the template reads a leaf of it.
+  - A RULE BETWEEN TWO KEYS. `keepaliveTimeoutSeconds` must be strictly below
+    `keepaliveIntervalSeconds`, or the next keepalive PING goes out before the last one
+    could be judged lost. The binary refuses the same pair at boot
+    (`ServerLimitsError::KeepaliveTimeoutNotBelowInterval`); refusing it here means the
+    mistake is found at render, before a pod crash-loops on it.
+
+BOTH SIDES OF THE COMPARE ARE CAST WITH `int64`. A values-file number reaches the
+template as a float64 and a `--set` one as an int64, and Go templates refuse to
+compare the two kinds rather than converting.
+
+The shape and sentences follow iam-db's copy of this block (iam-db#102).
+
+Not counted by `scripts/tests/test_render_checks.py`'s `EXPECTED_RENDER_CHECKS`: that
+count is the number of API-group capability checks, and these are value checks like
+the `tls.clientAuth` ones above.
+*/}}
+{{- if not (hasKey .Values "server") }}
+{{- fail (join "" (list
+      "memory: `server` is absent from the values. It holds `server.limits`, the four "
+      "listener limits the binary refuses to boot without (ADR-1006). Helm deletes a "
+      "null-valued key that a chart in the tree declares, and restores no default. Write "
+      "the keys you mean, or omit `server` entirely and this chart's own defaults apply.")) }}
+{{- end }}
+{{- if not (kindIs "map" .Values.server) }}
+{{- fail (printf (join "" (list
+      "memory: `server` must be a map holding `limits` and is %s (%s). Omit it to take this "
+      "chart's defaults."))
+      (kindOf .Values.server) (toJson .Values.server)) }}
+{{- end }}
+{{- if not (hasKey .Values.server "limits") }}
+{{- fail (join "" (list
+      "memory: `server.limits` is absent. The binary refuses to boot without its four "
+      "values (ADR-1006). Write the keys you mean, or omit `server` entirely and this "
+      "chart's own defaults apply.")) }}
+{{- end }}
+{{- if not (kindIs "map" .Values.server.limits) }}
+{{- fail (printf (join "" (list
+      "memory: `server.limits` must be a map and is %s (%s). Omit it to take this chart's "
+      "defaults."))
+      (kindOf .Values.server.limits) (toJson .Values.server.limits)) }}
+{{- end }}
+{{- if ge (int64 .Values.server.limits.keepaliveTimeoutSeconds) (int64 .Values.server.limits.keepaliveIntervalSeconds) }}
+{{- fail (printf (join "" (list
+      "memory: `server.limits.keepaliveTimeoutSeconds` (%v) is not below "
+      "`server.limits.keepaliveIntervalSeconds` (%v). The next keepalive PING would be sent "
+      "before the last one could be judged lost, and memory refuses to boot this way "
+      "(ADR-1006). Lower the timeout or raise the interval."))
+      (int64 .Values.server.limits.keepaliveTimeoutSeconds)
+      (int64 .Values.server.limits.keepaliveIntervalSeconds)) }}
+{{- end }}
+{{/*
+EVERY NUMERIC KNOB THIS CHART RENDERS IS A WHOLE NUMBER, OR THE RENDER REFUSES NAMING THE
+KEY (yaadgaar 482, 485).
+
+A values FILE decodes a number as float64, and `quote` prints a float64 with `%v`, so
+1000000 renders "1e+06" and 2147483648 renders "2.147483648e+09": the binary parses
+neither. The rendering sites below therefore cast with `int64`. `int64` is silent on a
+value that does not fit (a 20-digit string becomes 0, 1e20 becomes
+-9223372036854775808) and parses a string base 0 (`0123` is 83, `08` is 0), so the cast
+is never the check. Measured on helm 4.3.0. This block is the check, and it runs BEFORE
+the cast: a string is at most 18 digits with no leading zero, and a number is whole and
+below 1e18. A string of digits stays valid (`--set-string replicaCount=2`
+is accepted by design, ADR-0847), and so does any non-negative whole number in range.
+
+Three bounds ride on the same loop. A port is refused below 1 (port 0 listens on
+nothing) and above 65535, the largest TCP port. A replica count is refused above
+2147483647, the int32 field Kubernetes stores it in. ZERO IS NOT REFUSED FOR `replicaCount`: `replicaCount` 0 stays legal while autoscaling is off (scale to zero, ruled 2026-11-03). `autoscaling.minReplicas` below 2 is refused while autoscaling is on (D55, yaadgaar 482), by the block at the end of this file.
+
+ONLY A KNOB THE RENDER READS IS CHECKED. `replicaCount` feeds `replicas:` only while `autoscaling.enabled` is false, and `autoscaling.minReplicas`
+and `maxReplicas` feed the ScaledObject only while it is true,
+so a bad value in the arm that is off changes nothing and is not refused.
+`terminationGracePeriodSeconds` and `preStopSleepSeconds` sit behind `with`, which skips
+nil and the NUMBER 0, and so are checked only when present. `with` PASSES THE STRING "0":
+every non-empty string is true to a Go template, so `--set-string terminationGracePeriodSeconds=0`
+used to render `terminationGracePeriodSeconds: 0`, an immediate SIGKILL. For these two keys a
+string whose `int64` is 0 is therefore refused by name, after the whole-number check (yaadgaar
+639). It is the one carve-out from ADR-0847. Today the regex admits exactly one such string,
+"0" ("00", " 0", "0.0" and "-0" are refused as not whole); comparing `int64` and not the
+exact string keeps "00" refused if the regex is ever loosened. The number 0 is not refused.
+The grace period, the sleep and `topologySpread.maxSkew` are cast like the rest (yaadgaar 550):
+`hooks/chart_baseline.py` reads `{{ . | int64 }}` since yadgarhq/actions v1.64.0. All three stay
+bounded at 999999, the largest value a float64 prints without an exponent. The gate no longer
+forces that bound, and lifting it is a separate decision.
+`topologySpread.maxSkew` is checked, bounded the same way and refused below 1 because the API requires it greater than zero, only while `topologySpread.enabled` is true, because only
+then is it rendered. The other knobs are rendered unconditionally, so a missing key reads as
+nil here and is refused too.
+`autoscaling.enabled` is a confirmed bool by the blocks above.
+*/}}
+{{- $checks := list
+      (dict "key" "memoryDb.port" "value" .Values.memoryDb.port "min" 1 "max" 65535)
+      (dict "key" "tag.port" "value" .Values.tag.port "min" 1 "max" 65535) }}
+{{- if .Values.autoscaling.enabled }}
+{{- $checks = append $checks (dict "key" "autoscaling.minReplicas" "value" .Values.autoscaling.minReplicas "max" 2147483647) }}
+{{- $checks = append $checks (dict "key" "autoscaling.maxReplicas" "value" .Values.autoscaling.maxReplicas "max" 2147483647) }}
+{{- else }}
+{{- $checks = append $checks (dict "key" "replicaCount" "value" .Values.replicaCount "max" 2147483647) }}
+{{- end }}
+{{- if and (hasKey .Values "terminationGracePeriodSeconds") (not (kindIs "invalid" .Values.terminationGracePeriodSeconds)) }}
+{{- $checks = append $checks (dict "key" "terminationGracePeriodSeconds" "value" .Values.terminationGracePeriodSeconds "max" 999999 "refuseZeroString" true) }}
+{{- end }}
+{{- if and (hasKey .Values "preStopSleepSeconds") (not (kindIs "invalid" .Values.preStopSleepSeconds)) }}
+{{- $checks = append $checks (dict "key" "preStopSleepSeconds" "value" .Values.preStopSleepSeconds "max" 999999 "refuseZeroString" true) }}
+{{- end }}
+{{- if and (kindIs "map" .Values.topologySpread) .Values.topologySpread.enabled }}
+{{- $checks = append $checks (dict "key" "topologySpread.maxSkew" "value" .Values.topologySpread.maxSkew "min" 1 "max" 999999) }}
+{{- end }}
+{{- range $check := $checks }}
+{{- $value := $check.value }}
+{{- $whole := false }}
+{{- if kindIs "string" $value }}
+{{- $whole = regexMatch "^(0|[1-9][0-9]{0,17})$" $value }}
+{{- else if or (kindIs "float64" $value) (kindIs "int64" $value) (kindIs "int" $value) }}
+{{- $whole = and (ge (float64 $value) 0.0) (lt (float64 $value) 1.0e18) (eq (float64 $value) (floor (float64 $value))) }}
+{{- end }}
+{{- if not $whole }}
+{{- fail (printf "memory: `%s` must be a whole number of at least 0 and is %s. It is rendered through `int64`, which turns a fraction, an out-of-range value or a string with a leading zero into a different number without saying so. Write digits only, for example `30`." $check.key (toJson $value)) }}
+{{- end }}
+{{- if and (hasKey $check "refuseZeroString") (kindIs "string" $value) (eq (int64 $value) 0) }}
+{{- fail (printf "memory: `%s` is the string %s, which a `with` guard treats as set, so it would render as 0 and not as the API default. Write the number 0 (`--set`, not `--set-string`) or delete the key to leave the field unset (yaadgaar 639)." $check.key (toJson $value)) }}
+{{- end }}
+{{- if and (hasKey $check "min") (lt (int64 $value) (int64 $check.min)) }}
+{{- fail (printf "memory: `%s` must be at least %d and is %s." $check.key (int64 $check.min) (toJson $value)) }}
+{{- end }}
+{{- if and (hasKey $check "max") (gt (int64 $value) (int64 $check.max)) }}
+{{- fail (printf "memory: `%s` must be at most %d and is %s." $check.key (int64 $check.max) (toJson $value)) }}
+{{- end }}
+{{- end }}
+{{- /*
+AUTOSCALING FLOOR, D55 (yaadgaar 482, ruled 2026-11-03). `autoscaling.minReplicas` feeds KEDA's
+`minReplicaCount`, and D55 makes at least two pods a correctness property, not a tuning choice.
+Refused below 2 while `autoscaling.enabled` is true. Placed after the whole-number check above, so
+`int64` reads a confirmed whole number; `autoscaling.enabled` is a confirmed bool by the shape blocks.
+While autoscaling is off the knob is not read, and `replicaCount: 0` stays legal (scale to zero).
+`autoscaling.maxReplicas` is refused below `autoscaling.minReplicas` under the same toggle (yaadgaar 645):
+KEDA takes a `maxReplicaCount` below its `minReplicaCount` without a word. Equal is legal (a fixed size).
+*/}}
+{{- if .Values.autoscaling.enabled }}
+{{- if lt (int64 .Values.autoscaling.minReplicas) 2 }}
+{{- fail (printf (join "" (list
+      "memory: `autoscaling.minReplicas` must be at least 2 while `autoscaling.enabled` is true, and is %s. "
+      "It renders as the ScaledObject's `minReplicaCount`, and below 2 the service can run on one pod or "
+      "none, which D55 forbids. Write 2 or more, or set `autoscaling.enabled: false`."))
+      (toJson .Values.autoscaling.minReplicas)) }}
+{{- end }}
+{{- if lt (int64 .Values.autoscaling.maxReplicas) (int64 .Values.autoscaling.minReplicas) }}
+{{- fail (printf (join "" (list
+      "memory: `autoscaling.maxReplicas` must be at least `autoscaling.minReplicas` while `autoscaling.enabled` "
+      "is true, and is %s against %s. They render as the ScaledObject's `maxReplicaCount` and "
+      "`minReplicaCount`, and a ceiling below the floor is a ScaledObject KEDA cannot scale. Raise "
+      "`autoscaling.maxReplicas`, or set `autoscaling.enabled: false`."))
+      (toJson .Values.autoscaling.maxReplicas) (toJson .Values.autoscaling.minReplicas)) }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,164 @@
+// The memory module's PUBLIC API (D4). The gateway calls it; only memory calls
+// yadgar.memory.v1.MemoryDbService. Requests carry content, never identity:
+// id, version and every Meta field are assigned by the module (D42), and heat
+// and stability are not caller-writable.
+//
+// WHY `memoryapi` AND NOT `memory`: the storage contract, MemoryDbService,
+// took `yadgar.memory.v1` first and is tagged, so moving it would be a wire
+// break. The rule on taskapi.proto (logic in `<module>/v1`, storage in
+// `<module>db/v1`) cannot apply, so the logic API takes this package, as
+// taskapi and tagapi do. The request and response types are separate from
+// memory/v1's because `buf lint` refuses to share them between two RPCs; the
+// entities Memory and MemorySummary, and tag's ResolvedTag and Tag, are
+// shared.
+//
+// A RECORD STORES TAG IDS (ADR-1796). On a write, memory resolves the
+// submitted names through yadgar.tagapi.v1.TagService.ResolveTags with key
+// "memory:<key>" and stores the returned ids. When ResolveTags fails,
+// memory answers with its status and writes nothing. On a read, memory maps
+// the stored ids to names with one BatchGetTags call and fails open (MO18,
+// ADR-1799).
+//
+// REFUSALS memory adds, before any upstream call, each INVALID_ARGUMENT: an
+// empty idempotency key on a write, a key longer than 255 characters, and an
+// anchor_reason over 1,024 bytes.
+//
+// memory-db enforces, and this service passes through unchanged: the CAS
+// refusal FAILED_PRECONDITION; a differing payload under a used key, or a key
+// used for another RPC, INVALID_ARGUMENT (D9); the team rule; BatchReadMemories
+// over 500 ids INVALID_ARGUMENT and RESOURCE_EXHAUSTED naming "<n> of <m>"
+// past the message limit (D56); NOT_FOUND for a deleted, expired or
+// out-of-reach id (ADR-1637). memory-db's own refusals are documented on
+// yadgar/memory/v1/memory.proto. When memory-db cannot be reached, memory
+// answers UNAVAILABLE.
+syntax = "proto3";
+
+package yadgar.memoryapi.v1;
+
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "yadgar/common/v1/common.proto";
+import "yadgar/memory/v1/memory.proto";
+import "yadgar/tag/v1/tag.proto";
+
+message CreateMemoryRequest {
+  // Required. Sent to memory-db unchanged and to tag as "memory:<key>".
+  yadgar.common.v1.Idempotency idempotency = 1;
+  yadgar.common.v1.Scope scope = 2;
+  string content = 3;
+  // Names as submitted. Resolved through tag first (D51); memory-db stores
+  // the resolved tag ids, never these strings (ADR-1796).
+  repeated string tags = 4;
+  optional string source_path = 5;
+  optional string provenance_agent = 6;
+  bool is_anchor = 7;
+  optional google.protobuf.Timestamp valid_until = 8;
+  // UNSPECIFIED stores PROJECT in an org project (ProjectKind ORG), and
+  // PRIVATE in an owned project (yadgar.project.v1.ProjectKind PRIVATE or
+  // LOCAL, ADR-1781) or with no project (ADR-1672). A project whose kind
+  // memory-db cannot establish stores PRIVATE (fail closed). TEAM needs
+  // team_id, one of Scope.team_ids.
+  yadgar.common.v1.Visibility visibility = 9;
+  // Set only with TEAM; empty for PRIVATE, PROJECT and ORG.
+  string team_id = 10;
+  // Meaningful only with is_anchor; not refused without it. Over 1,024 bytes
+  // is INVALID_ARGUMENT (ADR-1637).
+  optional string anchor_reason = 11;
+}
+message CreateMemoryResponse {
+  yadgar.common.v1.Meta meta = 1;
+  // One per distinct normalised tag, as tag returned them. Empty when the
+  // request had no tags.
+  repeated yadgar.tag.v1.ResolvedTag tags = 2;
+}
+
+message ReadMemoryRequest {
+  yadgar.common.v1.Scope scope = 1;
+  string id = 2;
+}
+message ReadMemoryResponse {
+  yadgar.memory.v1.Memory memory = 1;
+  // One row per distinct tag id in the response, plus each ALIAS row's
+  // target, from one tag BatchGetTags call (MO18, ADR-1799). The read fails
+  // open: when BatchGetTags fails, this is empty and `warnings` says so.
+  repeated yadgar.tag.v1.Tag tag_rows = 2;
+  // "TAG_NAMES_UNAVAILABLE: <code>" when the BatchGetTags call failed.
+  repeated string warnings = 3;
+}
+
+message BatchReadMemoriesRequest {
+  yadgar.common.v1.Scope scope = 1;
+  repeated string ids = 2; // at most 500
+}
+message BatchReadMemoriesResponse {
+  // Sparse and unordered, as memory.v1.BatchGetMemoriesResponse: match by id.
+  repeated yadgar.memory.v1.Memory memories = 1;
+  // One row per distinct tag id in the response, plus each ALIAS row's
+  // target, from one tag BatchGetTags call (MO18, ADR-1799). The read fails
+  // open: when BatchGetTags fails, this is empty and `warnings` says so.
+  repeated yadgar.tag.v1.Tag tag_rows = 2;
+  // "TAG_NAMES_UNAVAILABLE: <code>" when the BatchGetTags call failed.
+  repeated string warnings = 3;
+}
+
+message FindMemoriesRequest {
+  yadgar.common.v1.Scope scope = 1;
+  // 0 -> 50; above 500 -> 500; a negative value is INVALID_ARGUMENT.
+  int32 page_size = 2;
+  string page_token = 3;
+}
+message FindMemoriesResponse {
+  repeated yadgar.memory.v1.MemorySummary memories = 1;
+  string next_page_token = 2;
+  // One row per distinct tag id in the page, plus each ALIAS row's target,
+  // from one tag BatchGetTags call (MO18, ADR-1799). The read fails open:
+  // when BatchGetTags fails, this is empty and `warnings` says so.
+  repeated yadgar.tag.v1.Tag tag_rows = 3;
+  // "TAG_NAMES_UNAVAILABLE: <code>" when the BatchGetTags call failed.
+  repeated string warnings = 4;
+}
+
+message EditMemoryRequest {
+  yadgar.common.v1.Idempotency idempotency = 1;
+  yadgar.common.v1.Scope scope = 2;
+  string id = 3;
+  uint64 expect_version = 4;
+  string content = 5;
+  // Names as submitted, resolved through tag only when the mask holds tags.
+  repeated string tags = 6;
+  optional string source_path = 7;
+  optional string provenance_agent = 8;
+  bool is_anchor = 9;
+  optional google.protobuf.Timestamp valid_until = 10;
+  // Paths: content, tags, source_path, provenance_agent, is_anchor,
+  // anchor_reason, valid_until. Any other path, or none, is
+  // INVALID_ARGUMENT. A masked optional field left unset clears it.
+  google.protobuf.FieldMask update_mask = 11;
+  // Meaningful only with is_anchor; not refused without it. Over 1,024 bytes
+  // is INVALID_ARGUMENT (ADR-1637). An edit that sets is_anchor to false also
+  // clears anchor_reason.
+  optional string anchor_reason = 12;
+}
+message EditMemoryResponse {
+  yadgar.common.v1.Meta meta = 1;
+  // Empty when the mask did not write tags (no tag call is made).
+  repeated yadgar.tag.v1.ResolvedTag tags = 2;
+}
+
+// Owner-only, soft (D26).
+message RemoveMemoryRequest {
+  yadgar.common.v1.Idempotency idempotency = 1;
+  yadgar.common.v1.Scope scope = 2;
+  string id = 3;
+  uint64 expect_version = 4;
+}
+message RemoveMemoryResponse {}
+
+service MemoryService {
+  rpc CreateMemory(CreateMemoryRequest) returns (CreateMemoryResponse);
+  rpc ReadMemory(ReadMemoryRequest) returns (ReadMemoryResponse);
+  rpc BatchReadMemories(BatchReadMemoriesRequest) returns (BatchReadMemoriesResponse);
+  rpc FindMemories(FindMemoriesRequest) returns (FindMemoriesResponse);
+  rpc EditMemory(EditMemoryRequest) returns (EditMemoryResponse);
+  rpc RemoveMemory(RemoveMemoryRequest) returns (RemoveMemoryResponse);
+}
