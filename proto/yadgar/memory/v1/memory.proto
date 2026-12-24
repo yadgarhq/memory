@@ -1,0 +1,216 @@
+// THE STORAGE CONTRACT for memories, served by memory-db. Only the memory
+// module calls this service (D4, ADR-0610). Agents and the gateway call
+// yadgar.memoryapi.v1.MemoryService, served by memory.
+//
+// EVERY REFUSAL AND SEMANTIC CHANGE memory-db enforces is documented on the
+// message or field it applies to (ADR-1621). Each one counts as breaking under
+// ADR-1257. No refusal here carries a reason token.
+//
+// RULES THAT APPLY TO EVERY RPC:
+//   - Idempotency (D9). A repeated key with the same payload replays the
+//     first answer. The same key with a different payload is
+//     INVALID_ARGUMENT. A key already used for another RPC is
+//     INVALID_ARGUMENT. A key longer than 255 characters is INVALID_ARGUMENT.
+//     An empty key records no claim. Each write names its payload below.
+//   - Reads (GetMemory, BatchGetMemories, ListMemories) refuse a Scope whose
+//     owner_reads_own_record states no value with INVALID_ARGUMENT, as
+//     yadgar.common.v1.Scope states.
+//   - Read reach: the D12 ladder, ADR-0522's owner arm, and the PROJECT arm
+//     (ADR-1672): a PROJECT-visible memory is readable inside the Scope's
+//     project set. The PROJECT arm applies only when memory-db's chart states
+//     that the gateway enforces project membership and org grants
+//     (projectValidation enforcing); otherwise a PROJECT memory reads as
+//     owner-only (MO17). Write reach is the owner.
+//   - A memory that is soft-deleted, or whose valid_until has passed, is
+//     hidden from every read and refuses every write, exactly as a missing
+//     one (ADR-1637).
+syntax = "proto3";
+
+package yadgar.memory.v1;
+
+import "google/protobuf/field_mask.proto";
+import "google/protobuf/timestamp.proto";
+import "yadgar/common/v1/common.proto";
+
+message Memory {
+  yadgar.common.v1.Meta meta = 1;
+
+  string content = 16;
+  // Tag ids (`yadgar:tag:<uuid>`), never names (ADR-1796). The writer stores
+  // the ids ResolveTags returned (ResolvedTag.id). A later alias is followed
+  // at read time; a stored id is never rewritten.
+  repeated string tags = 17;
+
+  // Optional real file path, used only for staleness detection.
+  optional string source_path = 18;
+
+  // Which agent produced this. Distinct from created_by, which is the human.
+  optional string provenance_agent = 19;
+
+  // Heat / plasticity / stability. Mutated by the thermodynamics module through
+  // compare-and-set like any other writer (D8).
+  double heat = 20;
+  double stability = 21;
+
+  bool is_anchor = 22;
+  // A memory past this time is hidden from GetMemory, BatchGetMemories and
+  // ListMemories, and refuses UpdateMemory and DeleteMemory, exactly as a
+  // deleted one (ADR-1637). Compared with the current time at read time.
+  // Unset: the memory never expires.
+  optional google.protobuf.Timestamp valid_until = 23;
+  // Why the memory is an anchor (ADR-1637, MQ5 (a)). Never a tag, never in
+  // the content. Meaningful only with is_anchor; not refused without it.
+  // Over 1,024 bytes is INVALID_ARGUMENT. An UpdateMemory that sets is_anchor
+  // to false also clears anchor_reason.
+  optional string anchor_reason = 24;
+}
+
+// One row of a ListMemories page: the fields a caller filters on, never the
+// body (D48). Fetch bodies with BatchGetMemories.
+message MemorySummary {
+  string id = 1;
+  uint64 version = 2;
+  // Tag ids (ADR-1796), never names.
+  repeated string tags = 3;
+  optional string source_path = 4;
+  bool is_anchor = 5;
+  optional google.protobuf.Timestamp valid_until = 6;
+  yadgar.common.v1.Visibility visibility = 7;
+  google.protobuf.Timestamp updated_at = 8;
+}
+
+// REFUSALS (ADR-1621), each INVALID_ARGUMENT naming the field:
+//   - A non-empty Meta field this comment does not name as ignored or read:
+//     project_id, owner_user_id, created_by, updated_by, deleted_at or
+//     derived_from. memory-db assigns them.
+//   - A non-zero heat or stability. memory-db stores heat 1.0 and
+//     stability 0.0.
+//   - The team rule: TEAM needs a meta.team_id that is one of
+//     Scope.team_ids. PRIVATE, PROJECT and ORG need an empty meta.team_id.
+//   - An anchor_reason over 1,024 bytes. anchor_reason is meaningful only
+//     with is_anchor and is not refused without it.
+// The payload the key covers: content, tags (in order), source_path,
+// provenance_agent, is_anchor, anchor_reason, valid_until, meta.visibility
+// and meta.team_id.
+message CreateMemoryRequest {
+  yadgar.common.v1.Idempotency idempotency = 1;
+  yadgar.common.v1.Scope scope = 2;
+  // meta.id, version, created_at and updated_at are ignored on input.
+  // meta.visibility and meta.team_id are read. VISIBILITY_UNSPECIFIED stores
+  // PROJECT in an org project (ProjectKind ORG), and PRIVATE in an owned
+  // project (yadgar.project.v1.ProjectKind PRIVATE or LOCAL, ADR-1781) or
+  // with no project (ADR-1672). A project whose kind memory-db cannot
+  // establish stores PRIVATE (fail closed). PROJECT set in an owned project
+  // reads as owner-only.
+  Memory memory = 3;
+}
+// The envelope only. The caller sent the content and does not need it echoed;
+// what it cannot know is the assigned id, version and timestamps (D48). Echoing
+// the entity charges an agent client twice for the same bytes, and context is
+// the scarcest thing it has.
+message CreateMemoryResponse {
+  yadgar.common.v1.Meta meta = 1;
+}
+
+// The payload the key covers: id, expect_version, the mask paths sorted, and
+// the value of each masked field.
+message UpdateMemoryRequest {
+  yadgar.common.v1.Idempotency idempotency = 1;
+  yadgar.common.v1.Scope scope = 2;
+  string id = 3;
+  // Mismatch returns FAILED_PRECONDITION; the caller re-reads, recomputes, and
+  // retries. Recomputation must be idempotent.
+  //
+  // One FAILED_PRECONDITION text answers a version mismatch, a missing,
+  // deleted or expired row, and a row out of write reach; the reason is not
+  // told apart.
+  uint64 expect_version = 4;
+  // anchor_reason is meaningful only with is_anchor; not refused without it.
+  // Over 1,024 bytes is INVALID_ARGUMENT. An update that sets is_anchor to
+  // false also clears anchor_reason.
+  Memory memory = 5;
+  // Allowed paths: content, tags, source_path, provenance_agent, is_anchor,
+  // anchor_reason, valid_until, heat, stability. Any other path, or an empty
+  // mask, is INVALID_ARGUMENT. A masked optional field left unset clears it.
+  // Every successful update adds 1 to version.
+  google.protobuf.FieldMask update_mask = 6;
+}
+message UpdateMemoryResponse {
+  yadgar.common.v1.Meta meta = 1;
+}
+
+// A deleted, expired, unknown or out-of-reach id is NOT_FOUND.
+message GetMemoryRequest {
+  yadgar.common.v1.Scope scope = 1;
+  string id = 2;
+}
+message GetMemoryResponse {
+  Memory memory = 1;
+}
+
+message BatchGetMemoriesRequest {
+  yadgar.common.v1.Scope scope = 1;
+  // At most 500. Asking for more than 500 is INVALID_ARGUMENT, before anything
+  // is read. When the encoded response would pass 4,194,304 bytes, the answer
+  // is RESOURCE_EXHAUSTED with a message that contains "<n> of <m>": n
+  // records fit, in request order, of the m found (D56).
+  repeated string ids = 2;
+}
+message BatchGetMemoriesResponse {
+  // A REQUESTED ID THAT MATCHES NOTHING IS OMITTED, and the response is still
+  // `Ok`. Absence is the negative answer: no such memory, none visible at this
+  // scope, soft-deleted (D26) or expired (ADR-1637) — deliberately
+  // indistinguishable, because an answer that told them apart would report the
+  // existence of a record the caller may not see. An empty list is a valid
+  // answer, not an error.
+  //
+  // WHAT THE CONSUMER OWES: MATCH BY `meta.id`, NEVER BY POSITION. This list is
+  // SPARSE and carries NO ORDER GUARANTEE — it is shorter than `ids` whenever
+  // anything is missing — so index-aligned iteration pairs the wrong id with the
+  // wrong memory and reports it as success. Nothing about that fails to compile,
+  // which is why the rule is stated on the message a consumer receives rather
+  // than left to be noticed (ADR-0512). A caller that needs to know WHICH ids
+  // were missing subtracts what came back from what it asked for.
+  repeated Memory memories = 1;
+}
+
+// Deleted, expired and out-of-reach memories are never listed.
+message ListMemoriesRequest {
+  yadgar.common.v1.Scope scope = 1;
+  // 0 -> 50; above 500 -> 500; a negative value is INVALID_ARGUMENT.
+  int32 page_size = 2;
+  string page_token = 3;
+}
+message ListMemoriesResponse {
+  // Keyset order on id (UUIDv7, so creation order).
+  repeated MemorySummary memories = 1;
+  string next_page_token = 2;
+}
+
+// One verb. Owner-only, soft (D26). No unshare, no remove-from-view. No verb
+// erases: the memory-db sweep erases a soft-deleted row after the install's
+// retention.tombstoneDays, and that erase is final (ADR-1719).
+//
+// A caller that is not the owner gets the one FAILED_PRECONDITION text that
+// UpdateMemoryRequest.expect_version describes. The payload the key covers:
+// id and expect_version.
+message DeleteMemoryRequest {
+  yadgar.common.v1.Idempotency idempotency = 1;
+  yadgar.common.v1.Scope scope = 2;
+  string id = 3;
+  uint64 expect_version = 4;
+}
+message DeleteMemoryResponse {}
+
+// Coarse, domain-shaped, one call per business operation and per transaction
+// (D5). No generic query, no exposed begin/commit.
+service MemoryDbService {
+  rpc CreateMemory(CreateMemoryRequest) returns (CreateMemoryResponse);
+  rpc UpdateMemory(UpdateMemoryRequest) returns (UpdateMemoryResponse);
+  rpc GetMemory(GetMemoryRequest) returns (GetMemoryResponse);
+  // Batch reads exist so a fanout never becomes an N+1 across the network.
+  rpc BatchGetMemories(BatchGetMemoriesRequest) returns (BatchGetMemoriesResponse);
+  rpc DeleteMemory(DeleteMemoryRequest) returns (DeleteMemoryResponse);
+  // Summaries only (D48); bodies come from BatchGetMemories.
+  rpc ListMemories(ListMemoriesRequest) returns (ListMemoriesResponse);
+}

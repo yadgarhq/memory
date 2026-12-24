@@ -1,0 +1,13 @@
+# What this module vendors from yadgarhq/proto (D70). buf closes the import graph
+# itself, so listing memoryapi also brings yadgar/memory/v1, yadgar/tag/v1 and
+# yadgar/common/v1.
+#
+# yadgar/memory/v1 and yadgar/tagapi/v1 are listed explicitly as well, as the
+# plan names them (M5): this service is a CLIENT of MemoryDbService and of
+# TagService, so it needs both service definitions, not only the messages the
+# API references.
+yadgar/common/v1
+yadgar/memory/v1
+yadgar/memoryapi/v1
+yadgar/tag/v1
+yadgar/tagapi/v1

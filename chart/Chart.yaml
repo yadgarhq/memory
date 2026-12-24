@@ -1,0 +1,6 @@
+apiVersion: v2
+name: memory
+description: The memory module's logic service — tags through tag, storage through memory-db, no store.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
