@@ -62,6 +62,7 @@
 //! change exists to remove, so there is no path here that does it.
 
 use yadgar_memory::rotate;
+use yadgar_memory::scan::{self, SecretScan};
 use yadgar_memory::serve;
 use yadgar_memory::service::Memory;
 use yadgar_memory::upstream::{self, UpstreamTls, MEMORY_DB, MEMORY_DB_TIMEOUT, TAG, TAG_TIMEOUT};
@@ -211,6 +212,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let tag_tls = UpstreamTls::from_env(TAG).map_err(|e| e.to_string())?;
     let tag_ceiling = TAG_TIMEOUT.from_env().map_err(|e| e.to_string())?;
 
+    // THE SECRET SCAN (M23). Its deadline has no compiled-in default
+    // (ADR-0569), and the scanner is built here, once: a rule that does not
+    // compile is a permanent gap, so it refuses the boot (D69).
+    let scan_deadline = scan::deadline_from_env()?;
+    let secret_scan = SecretScan::new(scan_deadline)
+        .map_err(|e| format!("the secret scanner could not be built: {e}"))?;
+
     // STEP 2A OF THE ROTATION-KNOB CUT-OVER (ADR-0569, ADR-0570). The document
     // `yadgarhq/config` renders into the `shared` ConfigMap, mounted at
     // `/etc/yadgar/config/shared/shared.yaml`. There is no compiled-in default
@@ -243,9 +251,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         memory_db_ceiling_secs = db_ceiling.as_secs(),
         tag_tls = tag_tls.is_some(),
         tag_ceiling_secs = tag_ceiling.as_secs(),
+        secret_scan_deadline_ms = scan_deadline.as_millis(),
         "connected to memory-db and tag"
     );
-    let memory = Memory::new(db_channel, db_ceiling, tag_channel, tag_ceiling);
+    let memory = Memory::new(
+        db_channel,
+        db_ceiling,
+        tag_channel,
+        tag_ceiling,
+        secret_scan,
+    );
 
     boot::serve_until_drained(server, tls, memory, watch_inputs, schedule).await
 }

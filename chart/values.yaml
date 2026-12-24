@@ -210,6 +210,21 @@ tag:
     clientCertSecretKey: tls.crt
     clientKeySecretKey: tls.key
 
+# THE SECRET SCAN ON EVERY WRITE (M23; plans/the-secret-scan-crate.md). The
+# scan's own time budget, in whole milliseconds, rendered as
+# `MEMORY_SECRET_SCAN_DEADLINE_MS`. The binary has NO compiled-in default
+# (ADR-0569); this explicit default is the only place 1000 lives, and
+# `chart/values.schema.json` makes the key `required`.
+#
+# BOUNDED 1..=59000: from 59 s up no caller is still waiting (dial's longest
+# request ceiling, `yadgar_dial::max_request_timeout`). A scan that passes this
+# budget REFUSES the write with `RESOURCE_EXHAUSTED` and
+# `SECRET_SCAN_INCOMPLETE`: it never stores text it did not scan. The crate's
+# measured median for 16 KiB is far below 1 ms, so 1000 cuts only pathological
+# input. A scan cut by the caller's own deadline answers `DEADLINE_EXCEEDED`.
+secretScan:
+  deadlineMs: 1000
+
 # The TRANSPORT THIS SERVICE SERVES, which is the other half of `memoryDb.tls`
 # above: that one encrypts the hop this pod DIALS, this one encrypts the hop the
 # gateway dials to reach this pod. Both halves have to exist before either is

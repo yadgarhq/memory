@@ -27,6 +27,7 @@ use yadgar_memory::pb::yadgar::memory::v1 as db;
 use yadgar_memory::pb::yadgar::memory::v1::memory_db_service_server::{
     MemoryDbService, MemoryDbServiceServer,
 };
+use yadgar_memory::scan::SecretScan;
 use yadgar_memory::service::Memory;
 use yadgar_tag_contract::Stub;
 
@@ -367,6 +368,11 @@ pub async fn channel(port: u16) -> Channel {
         .expect("a loopback dial")
 }
 
+/// The secret scanner at the deadline `chart/values.yaml` ships (M23).
+pub fn secret_scan() -> SecretScan {
+    SecretScan::new(Duration::from_millis(1000)).expect("the scanner builds")
+}
+
 /// The port of a URI the contract stub hands out, `http://127.0.0.1:<port>`.
 pub fn port_of(endpoint: &str) -> u16 {
     endpoint
@@ -384,6 +390,7 @@ pub async fn memory_over(db: &FakeDb, endpoint: &str) -> Memory {
         CEILING,
         channel(port_of(endpoint)).await,
         CEILING,
+        secret_scan(),
     )
 }
 

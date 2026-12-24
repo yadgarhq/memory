@@ -130,6 +130,9 @@ REQUIRED_BOUNDED_INTEGER = {
     # M5: the tag hop's ceiling, the same shape; its floor is 15, strictly
     # above tag's own 14 s hop to tag-db (ADR-1006). Default 15.
     "tag.requestTimeoutSeconds": (15, 59),
+    # M23: the secret scan's own deadline in milliseconds, up to dial's longest
+    # request ceiling (59 s). Default 1000 (plans/the-secret-scan-crate.md).
+    "secretScan.deadlineMs": (1, 59000),
     "server.limits.maxConcurrentStreams": (1, 10000),
     "server.limits.keepaliveIntervalSeconds": (1, 3600),
     "server.limits.keepaliveTimeoutSeconds": (1, 600),

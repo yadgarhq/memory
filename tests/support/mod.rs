@@ -93,6 +93,9 @@ pub fn cleartext_env() -> Vec<(&'static str, &'static str)> {
         ("MEMORY_DB_REQUEST_TIMEOUT_SECONDS", "14"),
         ("TAG_TLS_ENABLED", "0"),
         ("TAG_REQUEST_TIMEOUT_SECONDS", "15"),
+        // M23: the secret scan's own deadline, required with no compiled-in
+        // default, at the `secretScan.deadlineMs` `chart/values.yaml` ships.
+        ("MEMORY_SECRET_SCAN_DEADLINE_MS", "1000"),
         // THE LISTENER'S PROTOCOL LIMITS (ADR-1006): required, no compiled-in
         // default, at the `server.limits` defaults `chart/values.yaml` ships.
         // Without them every case here would be a refused boot.

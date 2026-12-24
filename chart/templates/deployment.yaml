@@ -210,6 +210,12 @@ spec:
               value: {{ .Values.tag.port | int64 | quote }}
             - name: TAG_REQUEST_TIMEOUT_SECONDS
               value: {{ .Values.tag.requestTimeoutSeconds | quote }}
+            # THE SECRET SCAN'S OWN DEADLINE (M23), in milliseconds. No
+            # compiled-in default (ADR-0569): rendered unconditionally, and the
+            # binary refuses an absent one. Bounded 1..=59000 in
+            # `values.schema.json`; default 1000.
+            - name: MEMORY_SECRET_SCAN_DEADLINE_MS
+              value: {{ .Values.secretScan.deadlineMs | int64 | quote }}
             # STATED HERE BECAUSE THE BINARY NO LONGER CARRIES A DEFAULT
             # (ADR-0569). Both used to fall back to a compiled-in value when
             # unset; that fallback is gone, so a value it renders nowhere is a
