@@ -10,7 +10,9 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use support::fake_db::{channel, memory_over, port_of, rig, serve, FakeDb, Rig, CEILING};
+use support::fake_db::{
+    channel, memory_over, port_of, rig, secret_scan, serve, FakeDb, Rig, CEILING,
+};
 use support::fake_tag::{row, FakeTag};
 use tonic::{Code, Request, Response, Status};
 use yadgar_memory::pb::yadgar::common::v1 as common;
@@ -749,6 +751,7 @@ async fn a_ceiling_cut_answers_deadline_exceeded_naming_the_chart_key() {
         CEILING,
         channel(port_of(&endpoint)).await,
         Duration::from_secs(1),
+        secret_scan(),
     );
 
     let started = Instant::now();

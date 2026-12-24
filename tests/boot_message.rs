@@ -275,3 +275,23 @@ fn a_tag_ceiling_of_thirteen_refuses_the_boot() {
     assert!(line.contains("TAG_REQUEST_TIMEOUT_SECONDS"), "{line}");
     assert!(line.contains("tag.requestTimeoutSeconds"), "{line}");
 }
+
+/// M23: `MEMORY_SECRET_SCAN_DEADLINE_MS` unset, empty, zero or not a number
+/// refuses the boot, naming the variable and `secretScan.deadlineMs`. It has
+/// no compiled-in default (ADR-0569). It is read before `shared.yaml`.
+#[test]
+fn a_missing_or_bad_secret_scan_deadline_refuses_the_boot() {
+    for value in [None, Some(""), Some("0"), Some("1s")] {
+        let mut vars = cleartext_env();
+        vars.retain(|(k, _)| *k != "MEMORY_SECRET_SCAN_DEADLINE_MS");
+        if let Some(value) = value {
+            vars.push(("MEMORY_SECRET_SCAN_DEADLINE_MS", value));
+        }
+        let line = refusal_without_mounts(&vars);
+        assert!(
+            line.contains("MEMORY_SECRET_SCAN_DEADLINE_MS"),
+            "{value:?}: {line}"
+        );
+        assert!(line.contains("secretScan.deadlineMs"), "{value:?}: {line}");
+    }
+}

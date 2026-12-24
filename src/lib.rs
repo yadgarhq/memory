@@ -9,12 +9,15 @@
 //! ADR-1796): every tagged write resolves its names through `tag` first and
 //! stores the returned ids, and every read maps the stored ids back to names
 //! with one `BatchGetTags`, failing open (ADR-1799). It also makes the few
-//! refusals the plan gives the logic tier (`service`). Every other answer, and
-//! every refusal `memory-db` or `tag` makes, reaches the caller unchanged.
+//! refusals the plan gives the logic tier (`service`), and runs the shared
+//! secret scan on every write before any upstream call (`scan`, M23). Every
+//! other answer, and every refusal `memory-db` or `tag` makes, reaches the
+//! caller unchanged.
 
 #![forbid(unsafe_code)]
 
 pub mod rotate;
+pub mod scan;
 pub mod serve;
 pub mod service;
 pub mod upstream;

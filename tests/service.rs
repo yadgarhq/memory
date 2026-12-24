@@ -9,7 +9,9 @@ mod support;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use support::fake_db::{channel, loopback, memory_over, port_of, rig, FakeDb, Rig, CEILING};
+use support::fake_db::{
+    channel, loopback, memory_over, port_of, rig, secret_scan, FakeDb, Rig, CEILING,
+};
 use support::fake_tag::FakeTag;
 use tonic::{Code, Request};
 use yadgar_memory::pb::yadgar::common::v1 as common;
@@ -292,6 +294,7 @@ async fn an_unreachable_memory_db_answers_unavailable() {
         Duration::from_secs(1),
         channel(port_of(&stub.endpoint())).await,
         CEILING,
+        secret_scan(),
     );
 
     let refused = memory

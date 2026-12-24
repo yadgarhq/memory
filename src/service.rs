@@ -9,6 +9,10 @@
 //!   any upstream call: an empty idempotency key on a write, a key over 255
 //!   characters, an `anchor_reason` over 1,024 bytes, an edit mask naming
 //!   `heat` or `stability`, and a negative `page_size`;
+//! - the secret scan (M23, `crate::scan`): on Create, and on Edit for the
+//!   scanned fields its mask names, after those refusals and BEFORE any
+//!   upstream call, `ResolveTags` included. A flagged write calls neither
+//!   `tag` nor memory-db;
 //! - the tag flow (`tags`): a tagged write resolves its names through `tag`
 //!   with key `memory:<key>` and sends memory-db the returned ids, distinct, in
 //!   first-occurrence order (ADR-1796); a read names the stored ids with one
@@ -38,6 +42,7 @@ use yadgar_telemetry::observe::{Call, Outcome};
 use crate::pb::yadgar::common::v1::{Idempotency, Scope};
 use crate::pb::yadgar::memory::v1::memory_db_service_client::MemoryDbServiceClient;
 use crate::pb::yadgar::tagapi::v1::tag_service_client::TagServiceClient;
+use crate::scan::{Fields, SecretScan};
 
 /// The six `MemoryService` handlers. A child module, so it reaches `Memory`'s
 /// private fields and this file's helpers without widening them.
@@ -134,6 +139,28 @@ fn check_page_size(page_size: i32) -> Result<(), Status> {
         )));
     }
     Ok(())
+}
+
+/// The fields a write scans (MO11 (a)), in the crate plan's order: `content`,
+/// `anchor_reason`, then each tag. `scanned(path)` says whether the write
+/// stores that field: always on Create, by the mask on Edit.
+fn scanned_fields(
+    content: &str,
+    anchor_reason: Option<&String>,
+    tags: &[String],
+    scanned: impl Fn(&str) -> bool,
+) -> Fields {
+    let mut fields = Fields::default();
+    if scanned("content") {
+        fields.push("content", content);
+    }
+    if let Some(reason) = anchor_reason.filter(|_| scanned("anchor_reason")) {
+        fields.push("anchor_reason", reason);
+    }
+    if scanned("tags") {
+        fields.push_tags(tags);
+    }
+    fields
 }
 
 /// The two upstreams, for the bound and the log line a call gets.
@@ -260,17 +287,26 @@ pub struct Memory {
     /// deadline has left.
     db_ceiling: Duration,
     tag_ceiling: Duration,
+    /// The shared secret scanner, built once at boot (M23).
+    scan: SecretScan,
 }
 
 impl Memory {
     /// `memory` over a `memory-db` channel and a `tag` channel, each with the
-    /// ceiling it was dialled with.
-    pub fn new(db: Channel, db_ceiling: Duration, tag: Channel, tag_ceiling: Duration) -> Self {
+    /// ceiling it was dialled with, and the secret scanner every write passes.
+    pub fn new(
+        db: Channel,
+        db_ceiling: Duration,
+        tag: Channel,
+        tag_ceiling: Duration,
+        scan: SecretScan,
+    ) -> Self {
         Self {
             db: MemoryDbServiceClient::new(db),
             tag: TagServiceClient::new(tag),
             db_ceiling,
             tag_ceiling,
+            scan,
         }
     }
 

@@ -12,8 +12,8 @@ use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
 
 use super::tags::distinct;
 use super::{
-    check_anchor_reason, check_mask, check_page_size, observed, one, tel_scope, write_key, Memory,
-    SERVICE,
+    check_anchor_reason, check_mask, check_page_size, observed, one, scanned_fields, tel_scope,
+    write_key, Memory, SERVICE,
 };
 use crate::pb::yadgar::common::v1::Meta;
 use crate::pb::yadgar::memory::v1 as db;
@@ -37,6 +37,10 @@ impl MemoryService for Memory {
         observed(call, one, async move {
             let key = write_key(req.idempotency.as_ref())?.to_string();
             check_anchor_reason(req.anchor_reason.as_ref())?;
+            // M23: the scan before any upstream call, ResolveTags included.
+            let every = |_: &str| true;
+            let fields = scanned_fields(&req.content, req.anchor_reason.as_ref(), &req.tags, every);
+            self.scan.check(deadline, fields).await?;
             let resolved = self
                 .resolve(deadline, req.scope.clone(), &key, req.tags)
                 .await?;
@@ -204,6 +208,14 @@ impl MemoryService for Memory {
                 .as_ref()
                 .map_or(&[][..], |m| m.paths.as_slice());
             check_mask(paths)?;
+            // M23: only the scanned fields the mask writes, before ResolveTags.
+            let fields = scanned_fields(
+                &req.content,
+                req.anchor_reason.as_ref(),
+                &req.tags,
+                |field| paths.iter().any(|p| p == field),
+            );
+            self.scan.check(deadline, fields).await?;
             // Tags are resolved only when the edit writes them.
             let names = if paths.iter().any(|p| p == "tags") {
                 req.tags
