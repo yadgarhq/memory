@@ -1,7 +1,8 @@
 // The memory module's PUBLIC API (D4). The gateway calls it; only memory calls
 // yadgar.memory.v1.MemoryDbService. Requests carry content, never identity:
 // id, version and every Meta field are assigned by the module (D42), and heat
-// and stability are not caller-writable.
+// and stability are not caller-writable. ONE EXCEPTION: AdjustHeat moves heat,
+// and only the heat module may call it (see AdjustHeatRequest).
 //
 // WHY `memoryapi` AND NOT `memory`: the storage contract, MemoryDbService,
 // took `yadgar.memory.v1` first and is tagged, so moving it would be a wire
@@ -20,16 +21,25 @@
 // ADR-1799).
 //
 // REFUSALS memory adds, before any upstream call, each INVALID_ARGUMENT: an
-// empty idempotency key on a write, a key longer than 255 characters, and an
-// anchor_reason over 1,024 bytes.
+// empty idempotency key on a write (AdjustHeat included), a key longer than
+// 255 characters, and an anchor_reason over 1,024 bytes.
+//
+// IDEMPOTENCY: a repeated key with the same payload replays the first answer
+// (D9), except that on AdjustHeat a replay is bounded: a replay is promised
+// only within the replay window; memory-db prunes older AdjustHeat claims.
+// The window is the memory module's, and its length is not stated here
+// (ADR-1722 BGQ11).
 //
 // memory-db enforces, and this service passes through unchanged: the CAS
 // refusal FAILED_PRECONDITION; a differing payload under a used key, or a key
 // used for another RPC, INVALID_ARGUMENT (D9); the team rule; BatchReadMemories
 // over 500 ids INVALID_ARGUMENT and RESOURCE_EXHAUSTED naming "<n> of <m>"
 // past the message limit (D56); NOT_FOUND for a deleted, expired or
-// out-of-reach id (ADR-1637). memory-db's own refusals are documented on
-// yadgar/memory/v1/memory.proto. When memory-db cannot be reached, memory
+// out-of-reach id (ADR-1637); for AdjustHeat, INVALID_ARGUMENT for a decay
+// outside [0, 1], a non-finite delta or a non-finite result, NOT_FOUND with
+// one text for any miss, and FAILED_PRECONDITION on a seeded memory once
+// memory-db stores an origin (ADR-1708). memory-db's own refusals are
+// documented on yadgar/memory/v1/memory.proto. When memory-db cannot be reached, memory
 // answers UNAVAILABLE.
 syntax = "proto3";
 
@@ -154,6 +164,43 @@ message RemoveMemoryRequest {
 }
 message RemoveMemoryResponse {}
 
+// heat := heat * decay + delta, forwarded to memory-db's AdjustHeat. version,
+// updated_at and updated_by do not change (ADR-1637). The gateway serves no
+// tool for this verb.
+//
+// ONLY THE HEAT MODULE IS ADMITTED (ADR-1720). memory admits AdjustHeat only
+// when the peer's verified client certificate has the common name
+// `heat-caller`, the heat module's leaf. Any other name, the gateway's
+// included, and no name at all (a listener with client authentication off,
+// or no client certificate), is refused with PERMISSION_DENIED before any
+// upstream call.
+//
+// Precedence: the caller gate first. A caller other than `heat-caller` gets
+// PERMISSION_DENIED before any other check, an empty key included. Then
+// reach: a seeded memory that is missing, deleted, expired or out of reach
+// answers NOT_FOUND, never FAILED_PRECONDITION.
+//
+// A seeded memory refuses AdjustHeat: once memory-db stores an origin, the
+// answer is FAILED_PRECONDITION with no reason token (ADR-1708). Every other
+// refusal is memory-db's, passed through unchanged (memory/v1
+// AdjustHeatRequest). The payload the key covers: id, decay and delta.
+message AdjustHeatRequest {
+  // Required: an empty key is INVALID_ARGUMENT. A replay is promised only
+  // within the replay window; memory-db prunes older AdjustHeat claims.
+  yadgar.common.v1.Idempotency idempotency = 1;
+  yadgar.common.v1.Scope scope = 2;
+  string id = 3;
+  // In [0, 1]; NaN or a value outside is INVALID_ARGUMENT.
+  double decay = 4;
+  // Finite; may be negative. A non-finite delta or result is
+  // INVALID_ARGUMENT and nothing is stored. heat is not clamped at 0.
+  double delta = 5;
+}
+message AdjustHeatResponse {
+  // The stored heat after the statement.
+  double heat = 1;
+}
+
 service MemoryService {
   rpc CreateMemory(CreateMemoryRequest) returns (CreateMemoryResponse);
   rpc ReadMemory(ReadMemoryRequest) returns (ReadMemoryResponse);
@@ -161,4 +208,6 @@ service MemoryService {
   rpc FindMemories(FindMemoriesRequest) returns (FindMemoriesResponse);
   rpc EditMemory(EditMemoryRequest) returns (EditMemoryResponse);
   rpc RemoveMemory(RemoveMemoryRequest) returns (RemoveMemoryResponse);
+  // The heat module only; see AdjustHeatRequest.
+  rpc AdjustHeat(AdjustHeatRequest) returns (AdjustHeatResponse);
 }
