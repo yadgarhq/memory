@@ -13,9 +13,13 @@
 //! secret scan on every write before any upstream call (`scan`, M23). Every
 //! other answer, and every refusal `memory-db` or `tag` makes, reaches the
 //! caller unchanged.
+//!
+//! It is also memory's retrieval provider (`provider`, M12): recall's
+//! `RetrievalProviderService.Search`, answered from memory-db's BM25 arm.
 
 #![forbid(unsafe_code)]
 
+pub mod provider;
 pub mod rotate;
 pub mod scan;
 pub mod serve;
@@ -48,6 +52,12 @@ pub mod pb {
             #[allow(clippy::doc_lazy_continuation)]
             pub mod v1 {
                 tonic::include_proto!("yadgar.memoryapi.v1");
+            }
+        }
+        pub mod recall {
+            #[allow(clippy::doc_lazy_continuation)]
+            pub mod v1 {
+                tonic::include_proto!("yadgar.recall.v1");
             }
         }
         pub mod tag {

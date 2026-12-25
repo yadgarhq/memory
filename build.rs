@@ -33,7 +33,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let includes: Vec<&str> = includes.iter().map(String::as_str).collect();
 
     tonic_prost_build::configure()
-        // BOTH: this service SERVES MemoryService and is a CLIENT of
+        // BOTH: this service SERVES MemoryService and RetrievalProviderService
+        // (M12), and is a CLIENT of
         // MemoryDbService and of TagService. The twin split means the logic
         // tier always needs the client half.
         .build_server(true)
@@ -46,6 +47,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "proto/yadgar/common/v1/common.proto",
                 "proto/yadgar/memory/v1/memory.proto",
                 "proto/yadgar/memoryapi/v1/memoryapi.proto",
+                "proto/yadgar/recall/v1/recall.proto",
                 "proto/yadgar/tag/v1/tag.proto",
                 "proto/yadgar/tagapi/v1/tagapi.proto",
             ],

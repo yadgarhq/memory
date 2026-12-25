@@ -19,7 +19,6 @@ use std::net::SocketAddr;
 
 use tonic::transport::Server;
 use yadgar_lifecycle::{drain_within, shutdown, Drain, DRAIN_BUDGET};
-use yadgar_memory::pb::yadgar::memoryapi::v1::memory_service_server::MemoryServiceServer;
 use yadgar_memory::rotate::{self, Inputs, Schedule};
 use yadgar_memory::serve::{ClientAuth, ServerTls};
 use yadgar_memory::service::Memory;
@@ -113,11 +112,9 @@ pub async fn serve_until_drained(
     // instead, and end the process one budget after boot, on every boot.
     let (ask_to_stop, stop_requested) = tokio::sync::oneshot::channel();
     let serving = tokio::spawn(
-        server
-            .add_service(MemoryServiceServer::new(memory))
-            .serve_with_shutdown(addr, async {
-                let _ = stop_requested.await;
-            }),
+        yadgar_memory::service::routes(&mut server, memory).serve_with_shutdown(addr, async {
+            let _ = stop_requested.await;
+        }),
     );
     let stop = async {
         tokio::select! {

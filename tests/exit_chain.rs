@@ -323,4 +323,10 @@ impl MemoryDbService for HeldHandler {
         self.release.notified().await;
         Ok(Response::new(db::ListMemoriesResponse::default()))
     }
+    async fn search_memories(
+        &self,
+        _: Request<db::SearchMemoriesRequest>,
+    ) -> Result<Response<db::SearchMemoriesResponse>, Status> {
+        unused("SearchMemories")
+    }
 }

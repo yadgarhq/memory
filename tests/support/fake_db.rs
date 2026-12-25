@@ -44,6 +44,7 @@ pub enum Seen {
     BatchGet(db::BatchGetMemoriesRequest),
     List(db::ListMemoriesRequest),
     Delete(db::DeleteMemoryRequest),
+    Search(db::SearchMemoriesRequest),
 }
 
 #[derive(Default)]
@@ -56,6 +57,8 @@ struct State {
     /// What `ListMemories` answers when set: summaries and a token, passed
     /// through as given.
     list: Option<(Vec<db::MemorySummary>, String)>,
+    /// What `SearchMemories` answers (M12): the hits, passed through as given.
+    hits: Vec<db::MemoryHit>,
     next: u64,
 }
 
@@ -138,6 +141,22 @@ impl FakeDb {
     /// Make `ListMemories` answer these summaries and this token.
     pub fn list_answers(&self, summaries: Vec<db::MemorySummary>, token: &str) {
         self.state().list = Some((summaries, token.to_string()));
+    }
+
+    /// Make `SearchMemories` answer these hits.
+    pub fn search_answers(&self, hits: Vec<db::MemoryHit>) {
+        self.state().hits = hits;
+    }
+
+    /// Every `SearchMemories` request so far.
+    pub fn searches(&self) -> Vec<db::SearchMemoriesRequest> {
+        self.seen()
+            .into_iter()
+            .filter_map(|s| match s {
+                Seen::Search(r) => Some(r),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The `grpc-timeout` the first call of `rpc` arrived with.
@@ -335,6 +354,19 @@ impl MemoryDbService for FakeDb {
             memories,
             next_page_token,
         }))
+    }
+
+    async fn search_memories(
+        &self,
+        request: Request<db::SearchMemoriesRequest>,
+    ) -> Result<Response<db::SearchMemoriesResponse>, Status> {
+        self.record(
+            "SearchMemories",
+            &request,
+            Seen::Search(request.get_ref().clone()),
+        )?;
+        let hits = self.state().hits.clone();
+        Ok(Response::new(db::SearchMemoriesResponse { hits }))
     }
 }
 

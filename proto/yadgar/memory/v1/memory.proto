@@ -12,7 +12,7 @@
 //     INVALID_ARGUMENT. A key already used for another RPC is
 //     INVALID_ARGUMENT. A key longer than 255 characters is INVALID_ARGUMENT.
 //     An empty key records no claim. Each write names its payload below.
-//   - Reads (GetMemory, BatchGetMemories, ListMemories) refuse a Scope whose
+//   - Reads (GetMemory, BatchGetMemories, ListMemories, SearchMemories) refuse a Scope whose
 //     owner_reads_own_record states no value with INVALID_ARGUMENT, as
 //     yadgar.common.v1.Scope states.
 //   - Read reach: the D12 ladder, ADR-0522's owner arm, and the PROJECT arm
@@ -31,6 +31,7 @@ package yadgar.memory.v1;
 import "google/protobuf/field_mask.proto";
 import "google/protobuf/timestamp.proto";
 import "yadgar/common/v1/common.proto";
+import "yadgar/tag/v1/tag.proto";
 
 message Memory {
   yadgar.common.v1.Meta meta = 1;
@@ -187,6 +188,36 @@ message ListMemoriesResponse {
   string next_page_token = 2;
 }
 
+message SearchMemoriesRequest {
+  yadgar.common.v1.Scope scope = 1;
+  // Empty, or over 4,096 bytes, is INVALID_ARGUMENT.
+  string query_text = 2;
+  // 0 -> 20; above 200 -> 200; a negative value is INVALID_ARGUMENT.
+  int32 limit = 3;
+  // At most 500 ids, else INVALID_ARGUMENT.
+  repeated string exclude_ids = 4;
+  // Alias-expanded tag id sets (ADR-1796, ADR-1799): a record qualifies when
+  // its stored tags hold at least one id of every set. memory makes no tag
+  // call: recall resolves names once (ADR-1799). At most 32 sets, else
+  // INVALID_ARGUMENT. A set with no ids matches nothing.
+  repeated yadgar.tag.v1.TagIdSet require_tags = 5;
+}
+
+message MemoryHit {
+  string id = 1;
+  // The longest UTF-8 prefix of content of at most 1,024 bytes.
+  string snippet = 2;
+  // BM25 from pg_textsearch (ADR-1638). Always > 0, higher is better.
+  double score = 3;
+  // The record's stored tag ids (ADR-1796), never names (ADR-1665).
+  repeated string tags = 4;
+}
+
+message SearchMemoriesResponse {
+  // Best score first, ties by id ascending.
+  repeated MemoryHit hits = 1;
+}
+
 // One verb. Owner-only, soft (D26). No unshare, no remove-from-view. No verb
 // erases: the memory-db sweep erases a soft-deleted row after the install's
 // retention.tombstoneDays, and that erase is final (ADR-1719).
@@ -213,4 +244,9 @@ service MemoryDbService {
   rpc DeleteMemory(DeleteMemoryRequest) returns (DeleteMemoryResponse);
   // Summaries only (D48); bodies come from BatchGetMemories.
   rpc ListMemories(ListMemoriesRequest) returns (ListMemoriesResponse);
+  // BM25 text search (ADR-1638). Deleted memories never match, and neither do
+  // expired ones (ADR-1637). Out-of-reach memories never match: read reach is
+  // the one in the file header (D12, ADR-0522, ADR-1672). A read: it writes
+  // nothing, heat included.
+  rpc SearchMemories(SearchMemoriesRequest) returns (SearchMemoriesResponse);
 }

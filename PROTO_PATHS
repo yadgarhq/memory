@@ -6,8 +6,12 @@
 # plan names them (M5): this service is a CLIENT of MemoryDbService and of
 # TagService, so it needs both service definitions, not only the messages the
 # API references.
+#
+# yadgar/recall/v1 (M12): this service SERVES RetrievalProviderService, so
+# recall can fan out to it.
 yadgar/common/v1
 yadgar/memory/v1
 yadgar/memoryapi/v1
+yadgar/recall/v1
 yadgar/tag/v1
 yadgar/tagapi/v1
