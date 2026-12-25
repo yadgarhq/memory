@@ -5,7 +5,9 @@
 //! inside the caller's deadline and the memory-db ceiling (ADR-1019), and
 //! nothing else:
 //!
-//! - scope, text and limit go through as sent; `exclude_urns` becomes
+//! - scope and text go through as sent. `limit` goes through as sent up to
+//!   recall.proto's cap of 50 and is clamped to 50 above it; 0 and negative
+//!   values are not changed; `exclude_urns` becomes
 //!   `exclude_ids`;
 //! - each `TagIdSet` of `require_tag_sets` becomes a `require_tags` set
 //!   unchanged. recall resolved the names once (ADR-1799), so `tag` is never
@@ -22,6 +24,9 @@
 //! candidates and `partial = true`: recall wants partial results, not a
 //! failure (recall.proto `SearchResponse.partial`). Every other refusal
 //! reaches the caller unchanged; an unreachable memory-db is `UNAVAILABLE`.
+//! A partial answer stays outcome `OK` on `yadgar_calls_total` (ADR-0558: every
+//! outcome label is a `status_name` value, and the ScaledObject scales on
+//! `outcome="OK"`). It logs at WARN and counts on [`PARTIAL`].
 
 use tonic::{Code, Request, Response, Status};
 use yadgar_dial::Deadline;
@@ -37,12 +42,23 @@ use crate::service::{observed, tel_scope, Memory, SERVICE};
 /// recall registers this provider under.
 pub const PROVIDER: &str = "memory";
 
+/// The counter of partial answers, no labels. A degraded provider shows here;
+/// the call record stays `OK`.
+pub const PARTIAL: &str = "yadgar_memory_search_partial_total";
+
+/// recall.proto `SearchRequest.limit`: "recall sends the per-provider cap, 1 to
+/// 50." `Search` clamps into this range, so memory-db never sees a value
+/// above it (memory-db's own clamp is 200). Only the top is clamped: 0 (proto3
+/// unset) goes through as 0 so memory-db applies its own default, and a
+/// negative value goes through so memory-db refuses it as before.
+const LIMIT_MAX: i32 = 50;
+
 /// The `SearchMemories` request a `Search` sends.
 fn search_memories(req: SearchRequest) -> db::SearchMemoriesRequest {
     db::SearchMemoriesRequest {
         scope: req.scope,
         query_text: req.query_text,
-        limit: req.limit,
+        limit: req.limit.min(LIMIT_MAX),
         exclude_ids: req.exclude_urns,
         require_tags: req.require_tag_sets,
     }
@@ -87,7 +103,8 @@ impl RetrievalProviderService for Memory {
                     partial: false,
                 }),
                 Err(status) if status.code() == Code::DeadlineExceeded => {
-                    tracing::info!("memory-db ran out of time; answering partial");
+                    tracing::warn!("memory-db ran out of time; answering partial");
+                    metrics::counter!(PARTIAL).increment(1);
                     Ok(SearchResponse {
                         candidates: Vec::new(),
                         partial: true,
