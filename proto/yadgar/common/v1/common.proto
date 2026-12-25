@@ -734,7 +734,8 @@ message Idempotency {
 //                               a new one; yadgar.tag.v1's curation RPCs
 //                               emit it too (ADR-1795).
 //   SECRET_DETECTED             INVALID_ARGUMENT: a scanned field (content,
-//                               anchor_reason, tags) matches a secret rule, and
+//                               anchor_reason, tags, source_path,
+//                               provenance_agent) matches a secret rule, and
 //                               nothing is written (ADR-1672; ADR-1702 QQ6).
 //   SECRET_SCAN_INCOMPLETE      RESOURCE_EXHAUSTED: the secret scan could not
 //                               finish, because the input was too large or the

@@ -1,0 +1,135 @@
+//! **THE CALLER GATE ON `AdjustHeat` (ADR-1834): memory admits the heat
+//! module's leaf, and nobody else, on this one verb.**
+//!
+//! memory's first per-caller certificate gate. Every other `MemoryService`
+//! verb is the gateway's to call and is not gated here; `AdjustHeat` moves
+//! heat, which no caller may write (memoryapi.proto header), so it is the heat
+//! module's alone (ADR-1720).
+//!
+//! mTLS says "one of ours", not "which one". Every module's client leaf
+//! verifies against the same internal authority, so verification alone would
+//! let the gateway, or any pod holding a leaf, move heat. The verified leaf's
+//! common name is the identity, as iam's gate reads it (ADR-0972).
+//!
+//! **NO NAME IS A REFUSAL.** `caller_common_name` answers `None` for a
+//! cleartext listener, a listener running `clientAuth: "off"` or `optional`
+//! with no certificate presented, and a leaf whose subject carries no single
+//! common name. Each of those is refused: fail closed.
+//!
+//! **THE GATE IS FIRST (memoryapi.proto, "Precedence").** A refused caller
+//! gets `PERMISSION_DENIED` before any other check, an empty key included,
+//! and before any upstream call.
+//!
+//! **THE SEAM IS `adjust_heat_as(caller, req)`, AND IT IS THE ONLY PATH.** The
+//! trait method reads the name off the request, before anything consumes it,
+//! because the peer chain lives on its extensions, and hands it here. There is
+//! no test-only bypass in the gate: a test drives `adjust_heat_as` with the
+//! name a handshake would have produced.
+//!
+//! **`Call::start` IS THE FIRST STATEMENT OF `adjust_heat_as`**, so no path
+//! through it, the refusal included, avoids its telemetry record
+//! (`observe-coverage`).
+
+use tonic::{Request, Response, Status};
+use yadgar_dial::Deadline;
+use yadgar_telemetry::observe::Call;
+use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
+
+use super::{observed, one, tel_scope, write_key, Memory, SERVICE};
+use crate::pb::yadgar::memory::v1 as db;
+use crate::pb::yadgar::memoryapi::v1 as api;
+
+/// The one client-certificate common name memory admits on `AdjustHeat`
+/// (ADR-1834).
+///
+/// **A CONSTANT, NOT A KNOB**, after iam's `GATEWAY_CALLER` (ADR-0972). Which
+/// workload may write heat is a decision the ADR records, not a deployment's
+/// choice: a chart value would let a values file widen who may write heat.
+/// The heat module's leaf must carry exactly this name.
+pub const HEAT_CALLER: &str = "heat-caller";
+
+/// The counter every gate refusal increments, labelled `caller` with the
+/// presented common name or [`NO_CALLER`].
+///
+/// **ITS OWN SERIES, BECAUSE `PERMISSION_DENIED` IS NOT A USABLE SIGNAL.**
+/// memory passes upstream refusals through unchanged, so the call records'
+/// `PERMISSION_DENIED` cannot say "the gate refused somebody". This series
+/// rises only when THIS gate refuses.
+///
+/// **THE LABEL IS BOUNDED (D67).** A presented name reaches it only after the
+/// handshake verified the leaf against the internal authority, so its values
+/// are the leaves `platform` issued, plus `none`.
+pub const CALLER_REFUSED: &str = "yadgar_memory_caller_refused_total";
+
+/// The `caller` label value for a call that presented no common name.
+pub const NO_CALLER: &str = "none";
+
+/// Admit [`HEAT_CALLER`] and refuse everything else, `None` included.
+///
+/// The name is compared EXACTLY: no prefix, no case folding, because
+/// `platform` issues it exactly. The refusal is counted on
+/// [`CALLER_REFUSED`] and logged, because the one reader who sees it is an
+/// operator chasing a misissued leaf.
+fn admit(caller: Option<&str>) -> Result<(), Status> {
+    if caller == Some(HEAT_CALLER) {
+        return Ok(());
+    }
+    let label = caller.unwrap_or(NO_CALLER);
+    metrics::counter!(CALLER_REFUSED, "caller" => label.to_string()).increment(1);
+    tracing::warn!(
+        caller = label,
+        "refused AdjustHeat from a client certificate that is not the heat module's (ADR-1834)"
+    );
+    Err(Status::permission_denied(format!(
+        "AdjustHeat admits the heat module only (ADR-1834): the client certificate must \
+         name {HEAT_CALLER:?}, and this one names {}",
+        caller.map_or_else(|| "no caller".to_string(), |c| format!("{c:?}"))
+    )))
+}
+
+impl Memory {
+    /// `AdjustHeat` as `caller`: the gate, then the key, then memory-db.
+    ///
+    /// After the gate: an empty or over-long key answers `INVALID_ARGUMENT`
+    /// before any upstream call (`write_key`). memory adds no check on decay
+    /// or delta: every other refusal, NOT_FOUND, INVALID_ARGUMENT on decay or
+    /// delta and FAILED_PRECONDITION, is memory-db's and passes through
+    /// unchanged. A cut by the caller's deadline or by the memory-db ceiling
+    /// answers `DEADLINE_EXCEEDED` (ADR-1019). Tags are not touched.
+    ///
+    /// Public so the gate tests in `tests/heat.rs` can drive it with a chosen
+    /// name over the fake memory-db. The trait method is the only path a
+    /// network caller has, and it always passes the handshake's name.
+    pub async fn adjust_heat_as(
+        &self,
+        caller: Option<&str>,
+        request: Request<api::AdjustHeatRequest>,
+    ) -> Result<Response<api::AdjustHeatResponse>, Status> {
+        let call = Call::start(
+            SERVICE,
+            "AdjustHeat",
+            Kind::Write,
+            tel_scope(request.get_ref().scope.as_ref()),
+        );
+        let deadline = Deadline::of(&request);
+        let req = request.into_inner();
+        observed(call, one, async move {
+            admit(caller)?;
+            write_key(req.idempotency.as_ref())?;
+            let sent = db::AdjustHeatRequest {
+                idempotency: req.idempotency,
+                scope: req.scope,
+                id: req.id,
+                decay: req.decay,
+                delta: req.delta,
+            };
+            let answer = self
+                .db(deadline, "AdjustHeat", sent, |mut c, r| async move {
+                    c.adjust_heat(r).await
+                })
+                .await?;
+            Ok(api::AdjustHeatResponse { heat: answer.heat })
+        })
+        .await
+    }
+}

@@ -1,12 +1,13 @@
-//! The six `MemoryService` handlers. Split out of `service.rs` along the seam
+//! The seven `MemoryService` handlers. Split out of `service.rs` along the seam
 //! its `mod handlers;` documents: the trait implementation is here, and
-//! everything it calls stayed there or in `tags`.
+//! everything it calls stayed there, in `tags`, or in `caller` (`AdjustHeat`).
 //!
 //! Each handler checks what the logic tier refuses before any upstream call,
 //! then makes its calls under one `Deadline` (ADR-1019).
 
 use tonic::{Request, Response, Status};
 use yadgar_dial::Deadline;
+use yadgar_lifecycle::serve_tls::caller_common_name;
 use yadgar_telemetry::observe::Call;
 use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
 
@@ -282,5 +283,15 @@ impl MemoryService for Memory {
             Ok(api::RemoveMemoryResponse {})
         })
         .await
+    }
+
+    /// The peer's verified common name is read here, before the request is
+    /// consumed, and the gate in `caller` decides (ADR-1834).
+    async fn adjust_heat(
+        &self,
+        request: Request<api::AdjustHeatRequest>,
+    ) -> Result<Response<api::AdjustHeatResponse>, Status> {
+        self.adjust_heat_as(caller_common_name(&request).as_deref(), request)
+            .await
     }
 }

@@ -45,6 +45,7 @@ pub enum Seen {
     List(db::ListMemoriesRequest),
     Delete(db::DeleteMemoryRequest),
     Search(db::SearchMemoriesRequest),
+    AdjustHeat(db::AdjustHeatRequest),
 }
 
 #[derive(Default)]
@@ -61,6 +62,8 @@ struct State {
     hits: Vec<db::MemoryHit>,
     /// When set, `SearchMemories` records the request and then never answers.
     hold_search: bool,
+    /// When set, `AdjustHeat` records the request and then never answers.
+    hold_adjust_heat: bool,
     next: u64,
 }
 
@@ -167,6 +170,35 @@ impl FakeDb {
             .into_iter()
             .filter_map(|s| match s {
                 Seen::Search(r) => Some(r),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Set a stored row's heat, as memory-db's column would hold it.
+    pub fn set_heat(&self, id: &str, heat: f64) {
+        if let Some(row) = self.state().rows.get_mut(id) {
+            row.heat = heat;
+        }
+    }
+
+    /// A stored row's heat, or `None` when no row has that id.
+    pub fn heat_of(&self, id: &str) -> Option<f64> {
+        self.state().rows.get(id).map(|row| row.heat)
+    }
+
+    /// Make `AdjustHeat` hold: it records the request and never answers, so
+    /// only a bound (the caller's deadline or the ceiling) ends the call.
+    pub fn hold_adjust_heats(&self) {
+        self.state().hold_adjust_heat = true;
+    }
+
+    /// Every `AdjustHeat` request so far (M15).
+    pub fn adjust_heats(&self) -> Vec<db::AdjustHeatRequest> {
+        self.seen()
+            .into_iter()
+            .filter_map(|s| match s {
+                Seen::AdjustHeat(r) => Some(r),
                 _ => None,
             })
             .collect()
@@ -383,6 +415,31 @@ impl MemoryDbService for FakeDb {
         }
         let hits = self.state().hits.clone();
         Ok(Response::new(db::SearchMemoriesResponse { hits }))
+    }
+
+    /// `heat = heat * decay + delta` on the stored row, as memory-db's one
+    /// statement does (ADR-1637). The version does not move. A missing row is
+    /// `NOT_FOUND`; every other refusal is scripted with `fail`.
+    async fn adjust_heat(
+        &self,
+        request: Request<db::AdjustHeatRequest>,
+    ) -> Result<Response<db::AdjustHeatResponse>, Status> {
+        self.record(
+            "AdjustHeat",
+            &request,
+            Seen::AdjustHeat(request.get_ref().clone()),
+        )?;
+        if self.state().hold_adjust_heat {
+            std::future::pending::<()>().await;
+        }
+        let req = request.into_inner();
+        let mut state = self.state();
+        let row = state
+            .rows
+            .get_mut(&req.id)
+            .ok_or_else(|| Status::not_found("no such memory"))?;
+        row.heat = row.heat * req.decay + req.delta;
+        Ok(Response::new(db::AdjustHeatResponse { heat: row.heat }))
     }
 }
 
