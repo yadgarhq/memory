@@ -46,8 +46,10 @@ pub const INLINE_MAX_BYTES: usize = 16_384; // ADR-0569-EXCEPTION(CB): contract 
 ///
 /// A fixed number, not a chart knob. A scan is CPU work: the pod asks for 50m
 /// CPU, so more than a few at once only make each one slower and push every
-/// scan toward its own deadline. Each holds a copy of its fields, up to 4 MiB,
-/// against a 128 MiB pod limit: 4 scans keep that to 16 MiB. The tokio pool
+/// scan toward its own deadline. Each running scan holds a copy of its fields,
+/// up to 4 MiB, against a 128 MiB pod limit: 4 scans keep THE COPIES to 16 MiB.
+/// The copy is made after the permit is taken, so a request that waits holds
+/// only its borrowed request, not a second copy. The tokio pool
 /// (512 threads, an unbounded queue) is not a bound. The crate plan's consumer
 /// contract states this number; the wiki consumer (W5, QU11) binds to it too.
 pub const MAX_BLOCKING_SCANS: usize = 4; // ADR-0569-EXCEPTION(CB): contract bound, not a knob — named in the crate plan's consumer contract.
@@ -154,6 +156,9 @@ pub struct SecretScan {
     /// thread and returns when the scan ends, not when the caller leaves: a
     /// scan cannot be stopped, so a caller cut must not free its slot early.
     blocking: Arc<Semaphore>,
+    /// Test seam: a blocking scan locks this before it scans, so a test that
+    /// holds the lock holds the scan open, permit taken.
+    gate: Option<Arc<std::sync::Mutex<()>>>,
 }
 
 impl SecretScan {
@@ -178,7 +183,14 @@ impl SecretScan {
             scanner: Arc::new(Scanner::new(limits)?),
             deadline,
             blocking: Arc::new(Semaphore::new(permits)),
+            gate: None,
         })
+    }
+
+    /// Hold every blocking scan open while `gate` is locked. For tests.
+    pub fn with_gate(mut self, gate: Arc<std::sync::Mutex<()>>) -> Self {
+        self.gate = Some(gate);
+        self
     }
 
     /// The blocking-scan permits free now. For tests.
@@ -204,23 +216,34 @@ impl SecretScan {
             let scanner = Arc::clone(&self.scanner);
             let blocking = Arc::clone(&self.blocking);
             let budget = self.deadline;
-            let fields = fields.into_owned();
+            let gate = self.gate.clone();
             // One bound, the caller's, covers the wait for a permit and the
             // scan. Inside it the wait has the scan's own deadline too, so a
             // caller with no deadline cannot wait for ever. A wait that ends
             // there is a scan the crate could not finish: the same arm and
-            // token as the crate's own deadline.
+            // token as the crate's own deadline. WORST CASE LATENCY: the
+            // permit wait plus the scan, so 2 x `secretScan.deadlineMs` when
+            // the caller sends no deadline.
+            //
+            // The copy for the blocking thread is made AFTER the permit: a
+            // request that waits holds no second copy of its fields. `run` is
+            // awaited here, so it may borrow `fields`.
             let run = async move {
                 let permit = match tokio::time::timeout(budget, blocking.acquire_owned()).await {
                     Ok(permit) => permit.expect("the semaphore is never closed"),
                     Err(_) => {
+                        tracing::warn!("no blocking-scan permit within the scan deadline");
                         return Ok(Err(ScanError::DeadlineExceeded {
                             deadline_ms: u64::try_from(budget.as_millis()).unwrap_or(u64::MAX),
-                        }))
+                        }));
                     }
                 };
+                let fields = fields.into_owned();
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
+                    if let Some(gate) = gate {
+                        drop(gate.lock());
+                    }
                     fields.scan(&scanner)
                 })
                 .await

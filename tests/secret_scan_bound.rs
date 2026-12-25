@@ -142,7 +142,7 @@ fn the_incomplete_arm_counts_with_no_rule() {
         .expect("a runtime");
     metrics::with_local_recorder(&recorder, || {
         runtime.block_on(async {
-            scan.check(Deadline::none(), fields_of(&text(16_385)))
+            guarded(scan.check(Deadline::none(), fields_of(&text(16_385))))
                 .await
                 .expect_err("incomplete");
         })
@@ -170,4 +170,44 @@ fn the_incomplete_arm_counts_with_no_rule() {
         ]
     );
     assert_eq!(value, &DebugValue::Counter(1));
+}
+
+/// ONE semaphore, and the permit is held for the whole scan. The scan is held
+/// open through the gate; while it runs the only permit is taken, and a second
+/// blocking scan waits and is refused as incomplete. Kills a permit dropped
+/// before the scan, and a semaphore built per call.
+// The gate guard is held across awaits ON PURPOSE: only the blocking scan thread
+// contends for it, and this test thread never locks it a second time.
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn the_permit_is_held_for_the_scan_and_shared_between_calls() {
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let scan = scan_with(1).with_gate(gate.clone());
+    let held = gate.lock().expect("the gate");
+
+    let first = {
+        let scan = scan.clone();
+        tokio::spawn(async move {
+            let body = text(16_385);
+            scan.check(Deadline::none(), fields_of(&body)).await
+        })
+    };
+    let started = Instant::now();
+    while scan.available_permits() != 0 {
+        assert!(started.elapsed() < GUARD, "the scan never took its permit");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    let second = guarded(scan.check(Deadline::none(), fields_of(&text(16_385))))
+        .await
+        .expect_err("the only permit is held by the first scan");
+    assert_eq!(second.code(), Code::ResourceExhausted, "{second:?}");
+    assert_eq!(scan.available_permits(), 0, "still held");
+
+    drop(held);
+    guarded(first)
+        .await
+        .expect("the first scan joins")
+        .expect("the first scan finishes clean");
+    assert_eq!(scan.available_permits(), 1, "the permit came back");
 }
