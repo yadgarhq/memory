@@ -59,6 +59,8 @@ struct State {
     list: Option<(Vec<db::MemorySummary>, String)>,
     /// What `SearchMemories` answers (M12): the hits, passed through as given.
     hits: Vec<db::MemoryHit>,
+    /// When set, `SearchMemories` records the request and then never answers.
+    hold_search: bool,
     next: u64,
 }
 
@@ -119,6 +121,11 @@ impl FakeDb {
         self.state().faults.insert(rpc, (code, message.to_string()));
     }
 
+    /// Forget every `fail` so far.
+    pub fn clear_faults(&self) {
+        self.state().faults.clear();
+    }
+
     /// Store a row as memory-db would have, and return its id.
     pub fn seed(&self, tags: &[&str]) -> String {
         let mut state = self.state();
@@ -146,6 +153,12 @@ impl FakeDb {
     /// Make `SearchMemories` answer these hits.
     pub fn search_answers(&self, hits: Vec<db::MemoryHit>) {
         self.state().hits = hits;
+    }
+
+    /// Make `SearchMemories` hold: it records the request and never answers,
+    /// so only a bound (the caller's deadline or the ceiling) ends the call.
+    pub fn hold_searches(&self) {
+        self.state().hold_search = true;
     }
 
     /// Every `SearchMemories` request so far.
@@ -365,6 +378,9 @@ impl MemoryDbService for FakeDb {
             &request,
             Seen::Search(request.get_ref().clone()),
         )?;
+        if self.state().hold_search {
+            std::future::pending::<()>().await;
+        }
         let hits = self.state().hits.clone();
         Ok(Response::new(db::SearchMemoriesResponse { hits }))
     }

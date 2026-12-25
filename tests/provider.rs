@@ -293,3 +293,79 @@ async fn one_port_serves_both_services() {
     assert_eq!(found.candidates[0].urn, seeded);
     assert_eq!(read.memory.unwrap().meta.unwrap().id, seeded);
 }
+
+/// A `Memory` over `db` whose memory-db ceiling is `ceiling`, and the tag stub
+/// it points at. The caller keeps the stub alive for the test's length.
+async fn memory_with_ceiling(
+    db: &support::fake_db::FakeDb,
+    ceiling: Duration,
+) -> (Memory, yadgar_tag_contract::Stub) {
+    let stub = yadgar_tag_contract::Stub::start().await.expect("tag stub");
+    let addr = support::fake_db::serve(db.clone()).await;
+    let memory = Memory::new(
+        channel(addr.port()).await,
+        ceiling,
+        channel(port_of(&stub.endpoint())).await,
+        CEILING,
+        secret_scan(),
+    );
+    (memory, stub)
+}
+
+/// N2 (yaadgaar 1163): memory-db too slow and NO caller deadline: the ceiling
+/// cuts the call, and `Search` returns OK with no candidates and
+/// `partial = true`.
+#[tokio::test]
+async fn a_ceiling_cut_is_a_partial_empty_answer() {
+    let db = support::fake_db::FakeDb::default();
+    db.hold_searches();
+    let (memory, _stub) = memory_with_ceiling(&db, Duration::from_millis(300)).await;
+
+    let answer = memory
+        .search(Request::new(borrow()))
+        .await
+        .expect("a ceiling cut is not a failure")
+        .into_inner();
+
+    assert_eq!(db.searches().len(), 1, "the call reached memory-db");
+    assert!(answer.candidates.is_empty());
+    assert!(answer.partial);
+}
+
+/// N4 (yaadgaar 1163): recall.proto caps `limit` at 50. `Search` clamps only
+/// the top: 1 to 50 pass through, 51 and 1000 arrive as 50, and 0 (proto3
+/// unset) arrives as 0 so memory-db applies its own default.
+#[tokio::test]
+async fn limit_above_fifty_is_clamped_and_zero_is_not() {
+    let Rig { memory, db, .. } = rig().await;
+    for (sent, want) in [(0, 0), (1, 1), (50, 50), (51, 50), (1000, 50)] {
+        memory
+            .search(Request::new(recall::SearchRequest {
+                limit: sent,
+                ..borrow()
+            }))
+            .await
+            .expect("a search");
+        let got = db.searches().last().expect("a call").limit;
+        assert_eq!(got, want, "limit {sent}");
+    }
+}
+
+/// N4: a negative `limit` is not changed. memory-db refuses it, and its
+/// `INVALID_ARGUMENT` reaches the caller as before.
+#[tokio::test]
+async fn a_negative_limit_is_refused_invalid_argument() {
+    let Rig { memory, db, .. } = rig().await;
+    db.fail("SearchMemories", Code::InvalidArgument, "limit is negative");
+
+    let refused = memory
+        .search(Request::new(recall::SearchRequest {
+            limit: -5,
+            ..borrow()
+        }))
+        .await
+        .expect_err("a refusal");
+
+    assert_eq!(db.searches()[0].limit, -5, "sent unchanged");
+    assert_eq!(refused.code(), Code::InvalidArgument);
+}
