@@ -384,7 +384,8 @@ fn each_refusal_counts_once_by_rule_and_token() {
             clean.push("content", "the body");
             scan.check(Deadline::none(), clean).await.expect("clean");
             let mut flagged = Fields::default();
-            flagged.push("content", &s());
+            let secret = s();
+            flagged.push("content", &secret);
             scan.check(Deadline::none(), flagged).await.expect_err("S");
         })
     });

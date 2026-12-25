@@ -155,12 +155,12 @@ fn check_page_size(page_size: i32) -> Result<(), Status> {
 /// The fields a write scans (MO11 (a)), in the crate plan's order: `content`,
 /// `anchor_reason`, then each tag. `scanned(path)` says whether the write
 /// stores that field: always on Create, by the mask on Edit.
-fn scanned_fields(
-    content: &str,
-    anchor_reason: Option<&String>,
-    tags: &[String],
+fn scanned_fields<'a>(
+    content: &'a str,
+    anchor_reason: Option<&'a String>,
+    tags: &'a [String],
     scanned: impl Fn(&str) -> bool,
-) -> Fields {
+) -> Fields<'a> {
     let mut fields = Fields::default();
     if scanned("content") {
         fields.push("content", content);
