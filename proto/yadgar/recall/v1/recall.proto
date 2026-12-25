@@ -1,0 +1,162 @@
+// The retrieval fanout contract — the one cross-module interface that makes the
+// "no shared substrate" decision work (D3).
+//
+// Each searchable module implements RetrievalProvider over its own store. The
+// recall orchestrator fans out, collects candidate pools, and reranks the union.
+// Fusion happens at the RANKER, not in a shared store, which is why the stores
+// need not co-locate.
+//
+// A module that should not appear in search simply does not implement this
+// service. That is the whole of recall-visibility policy (D10).
+syntax = "proto3";
+
+package yadgar.recall.v1;
+
+import "yadgar/common/v1/common.proto";
+import "yadgar/tag/v1/tag.proto";
+
+// What a provider was asked for. The query embedding is computed at most once by
+// the orchestrator and sent only to providers registered with wantsEmbedding,
+// so N providers do not each pay for an embedding of the same text.
+message SearchRequest {
+  yadgar.common.v1.Scope scope = 1;
+  string query_text = 2;
+  // Set only for a provider registered with wantsEmbedding, and empty when embed
+  // failed (the provider then answers from its lexical arm).
+  repeated float query_embedding = 3;
+  // recall sends the per-provider cap, 1 to 50.
+  int32 limit = 4;
+  // At most 500, else INVALID_ARGUMENT.
+  repeated string exclude_urns = 5;
+  // Deprecated and ignored (ADR-1799): recall resolves tag names once and sends
+  // the ids in require_tag_sets (field 8). A provider MUST filter on
+  // require_tag_sets and reads no names.
+  repeated string require_tags = 6 [deprecated = true];
+  // Lowercase hex SHA-256 of the embed model manifest that made
+  // query_embedding; empty when query_embedding is empty. A provider whose
+  // stored vectors came from another checkpoint does not use the vector,
+  // answers from its lexical arm and sets SearchResponse.partial = true
+  // (ADR-1664, ADR-1820); recall then lists it in degraded_providers.
+  string query_embedding_checkpoint_sha256 = 7;
+  // Alias-expanded tag id sets, one per required name, resolved once by recall
+  // (ADR-1799). A record qualifies when its stored tags hold at least one id of
+  // every set. Providers make no tag call.
+  repeated yadgar.tag.v1.TagIdSet require_tag_sets = 8;
+}
+
+// How a provider arrived at its score. Scores from different providers are NOT
+// comparable to each other; this field exists for diagnosis and for weighting,
+// never for cross-provider ordering. Comparability comes from the cross-encoder
+// reranking the union, which scores query-document pairs uniformly regardless of
+// which provider supplied the document.
+enum ScoreKind {
+  SCORE_KIND_UNSPECIFIED = 0;
+  SCORE_KIND_COSINE = 1;
+  SCORE_KIND_BM25 = 2;
+  SCORE_KIND_HYBRID = 3;
+  SCORE_KIND_GRAPH = 4; // PPR / spreading activation
+}
+
+message Candidate {
+  // URN. The orchestrator never dereferences this itself — hydration is a batch
+  // call back to the owning module.
+  string urn = 1;
+
+  // Text the reranker scores against the query. Providers must supply it;
+  // requiring the orchestrator to fetch it would make reranking an N+1. At most
+  // 1,024 bytes: recall cuts a longer snippet to the longest UTF-8 prefix of at
+  // most 1,024 bytes before it reranks.
+  string snippet = 2;
+
+  double provider_score = 3;
+  ScoreKind score_kind = 4;
+
+  // Which provider produced this, for tracing and per-source weighting.
+  string provider = 5;
+
+  map<string, string> attributes = 6;
+
+  // The record's tag ids as stored (ADR-1796), for the caller's compact view
+  // (D77). The reranker does not read them. recall maps them to names once
+  // (ADR-1799). An older provider sends none.
+  repeated string tags = 7;
+}
+
+message SearchResponse {
+  repeated Candidate candidates = 1;
+  // Set when the provider truncated, hit a deadline, or ran degraded. The
+  // orchestrator returns partial results rather than failing the whole fanout
+  // when one provider is unhealthy.
+  bool partial = 2;
+}
+
+// Implemented by searchable modules only: memory, wiki, graph.
+service RetrievalProviderService {
+  rpc Search(SearchRequest) returns (SearchResponse);
+}
+
+// ── Orchestrator-facing API ──────────────────────────────────────────────────
+
+message RecallRequest {
+  // Required. An absent scope is INVALID_ARGUMENT.
+  yadgar.common.v1.Scope scope = 1;
+  // Required, at most 4,096 bytes. An empty query or a longer one is
+  // INVALID_ARGUMENT.
+  string query = 2;
+  // 0 or below means 10; above 50 means 50.
+  int32 limit = 3;
+  // Providers to consult. Empty means every registered provider. Each name must
+  // be registered: an unregistered name is INVALID_ARGUMENT, and the message
+  // names it.
+  repeated string providers = 4;
+  // Tag names, at most 32, counted before duplicates collapse. recall expands
+  // them once with tag ExpandTags and sends the sets as
+  // SearchRequest.require_tag_sets (ADR-1799). tag normalises each name (NFC,
+  // trim, lowercase). An empty name, a name outside [a-z0-9.:-] and 1-64
+  // characters after that, or more than 32 names is INVALID_ARGUMENT, naming
+  // the bad name. An expansion of more than 256 alias ids is
+  // RESOURCE_EXHAUSTED. recall passes those two codes through unchanged.
+  // Only a tag outage is UNAVAILABLE (nothing is filtered). An unknown name
+  // answers OK with no hits.
+  repeated string require_tags = 5;
+  // At most 500, else INVALID_ARGUMENT. Passed to every provider unchanged.
+  repeated string exclude_urns = 6;
+}
+
+message Hit {
+  string urn = 1;
+  // At most 1,024 bytes: the longest UTF-8 prefix of the candidate's snippet.
+  string snippet = 2;
+  // Cross-encoder score over the union. Comparable across providers only when
+  // RecallResponse.reranked is true; 0 otherwise.
+  double score = 3;
+  string provider = 4;
+  // The candidate's tag ids, unchanged (ADR-1796).
+  repeated string tags = 5;
+}
+
+message RecallResponse {
+  repeated Hit hits = 1;
+  // Providers that returned partial results or failed. Present so a caller can
+  // tell "nothing matched" from "the wiki provider was down".
+  repeated string degraded_providers = 2;
+  // False when rank was unreachable, answered an error or had no time. Then the
+  // hits are each provider's list in its own provider-score order, interleaved
+  // round-robin in registration order, every score is 0, and the scores are NOT
+  // comparable (ADR-1662). A rank failure never fails the call.
+  bool reranked = 3;
+  // One row per distinct tag id in hits, plus each ALIAS row's target, from one
+  // tag BatchGetTags (ADR-1799). Empty, with a warning, when that call fails:
+  // the names fail open.
+  repeated yadgar.tag.v1.Tag tag_rows = 4;
+  // "TAG_NAMES_UNAVAILABLE: <code>" when that call failed.
+  repeated string warnings = 5;
+}
+
+service RecallService {
+  // When every selected provider degraded and no candidate came back, the call
+  // is UNAVAILABLE, or DEADLINE_EXCEEDED when every one of those calls ended at
+  // recall's own deadline-derived bound; either message names the providers. A
+  // rank failure never fails the call (reranked = false).
+  rpc Recall(RecallRequest) returns (RecallResponse);
+}

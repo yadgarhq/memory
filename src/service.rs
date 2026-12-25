@@ -32,7 +32,8 @@
 use std::future::Future;
 use std::time::{Duration, Instant};
 
-use tonic::transport::Channel;
+use tonic::transport::server::Router;
+use tonic::transport::{Channel, Server};
 use tonic::{Request, Response, Status};
 use yadgar_dial::Deadline;
 use yadgar_telemetry::estimator::Class;
@@ -41,6 +42,8 @@ use yadgar_telemetry::observe::{Call, Outcome};
 
 use crate::pb::yadgar::common::v1::{Idempotency, Scope};
 use crate::pb::yadgar::memory::v1::memory_db_service_client::MemoryDbServiceClient;
+use crate::pb::yadgar::memoryapi::v1::memory_service_server::MemoryServiceServer;
+use crate::pb::yadgar::recall::v1::retrieval_provider_service_server::RetrievalProviderServiceServer;
 use crate::pb::yadgar::tagapi::v1::tag_service_client::TagServiceClient;
 use crate::scan::{Fields, SecretScan};
 
@@ -51,7 +54,7 @@ mod handlers;
 mod tags;
 
 /// The service name every telemetry record carries.
-const SERVICE: &str = "memory";
+pub(crate) const SERVICE: &str = "memory";
 
 /// The longest idempotency key, in characters (plans/the-memory-module.md,
 /// "Idempotency" and Schema 2).
@@ -74,7 +77,7 @@ pub const TAG_KEY_PREFIX: &str = "memory:";
 /// `yadgar_telemetry::request_id::capped` (D67's join key, bounded the same
 /// way on every hop), never by a copy of it. An absent scope yields empty
 /// strings: telemetry must never be the thing that fails a request (D67).
-fn tel_scope(scope: Option<&Scope>) -> yadgar_telemetry::observe::Scope {
+pub(crate) fn tel_scope(scope: Option<&Scope>) -> yadgar_telemetry::observe::Scope {
     yadgar_telemetry::observe::Scope {
         request_id: scope
             .map(|s| yadgar_telemetry::request_id::capped(&s.request_id).into_owned())
@@ -311,7 +314,7 @@ impl Memory {
     }
 
     /// Send one request to `memory-db`.
-    async fn db<Q, R, F, Fut>(
+    pub(crate) async fn db<Q, R, F, Fut>(
         &self,
         deadline: Deadline,
         rpc: &'static str,
@@ -351,9 +354,20 @@ impl Memory {
     }
 }
 
+/// Both services this binary serves, on the one listener `server` binds
+/// (M12): `MemoryService` and recall's `RetrievalProviderService`, over the
+/// same `Memory` and so the same channels and ceilings. The binary's boot and
+/// `tests/provider.rs` both build their router here, so the test serves what
+/// the pod serves.
+pub fn routes(server: &mut Server, memory: Memory) -> Router {
+    server
+        .add_service(MemoryServiceServer::new(memory.clone()))
+        .add_service(RetrievalProviderServiceServer::new(memory))
+}
+
 /// Run a handler body under the telemetry record its handler opened. The
 /// `Call` records on drop, so every way out of the body is recorded.
-async fn observed<R, Fut>(
+pub(crate) async fn observed<R, Fut>(
     call: Call,
     rows: fn(&R) -> usize,
     body: Fut,
