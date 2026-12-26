@@ -889,9 +889,10 @@ def test_the_default_render_is_unchanged(tmp_path):
         for document in yaml.safe_load_all(result.stdout)
         if isinstance(document, dict) and document.get("apiVersion")
     ]
-    assert len(objects) == 4
+    assert len(objects) == 5
     assert sorted(document["kind"] for document in objects) == [
         "Deployment",
+        "NetworkPolicy",
         "PodDisruptionBudget",
         "Service",
         "ServiceAccount",

@@ -64,8 +64,9 @@ renders each one.
 | `LISTEN`, `METRICS_LISTEN`          | rendered                         | gRPC on 50052, metrics on 9090       |
 | `LISTEN_TLS_*`, `LISTEN_*` limits   | `tls.*`, `server.limits.*`       | from `yadgar-lifecycle`              |
 
-The NetworkPolicy is ingress-only and admits the gateway
-(`networkPolicy.clients`). `memory-db` and `tag` admit `memory` in their own
+The NetworkPolicy is on by default, ingress-only, and admits the gateway
+(`networkPolicy.clients`). Add recall, heat and the seeder there when they
+call `memory`. `memory-db` and `tag` admit `memory` in their own
 charts.
 
 ## Development

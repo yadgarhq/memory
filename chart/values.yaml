@@ -445,7 +445,15 @@ topologySpread:
   topologyKey: kubernetes.io/hostname
   whenUnsatisfiable: ScheduleAnyway
 
+# THE WORKLOADS THAT MAY REACH `memory`'s 50052, ON BY DEFAULT (yaadgaar 1181).
+# Any pod in the namespace could otherwise send `memory` a request up to the
+# gRPC decoding cap (`service::MAX_DECODING_MESSAGE_BYTES`, 4 MiB), where the
+# gateway caps an HTTP body at 1 MiB. `memory` trusts the caller's Scope, which
+# only the gateway attests, so the gateway is the one client today. Each name is
+# an `app` label in this namespace. Recall, heat and the seeder join this list
+# when they dial `memory`. A caller missing here times out. Set `enabled: false`
+# to render no policy.
 networkPolicy:
-  enabled: false
+  enabled: true
   clients: [gateway]
   scrapeFrom: {}
