@@ -47,9 +47,10 @@ from test_render_checks import (
 # What this chart renders at its OWN defaults, and asserted UNCHANGED by the render
 # check — `templates/render-checks.yaml` renders no object of its own, which is what
 # this count is the evidence for.
-EXPECTED_DEFAULT_OBJECTS = 4
+EXPECTED_DEFAULT_OBJECTS = 5
 EXPECTED_DEFAULT_KINDS = {
     "Deployment": 1,
+    "NetworkPolicy": 1,
     "PodDisruptionBudget": 1,
     "Service": 1,
     "ServiceAccount": 1,

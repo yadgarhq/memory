@@ -362,6 +362,19 @@ impl Memory {
     }
 }
 
+/// The largest request either service decodes, in bytes: the content bound.
+///
+/// `content` has no bound of its own below the gRPC message limit, 4 MiB
+/// (plans/the-memory-module.md, "Fields"), and every scanned field arrives in
+/// one request, so [`crate::scan::MAX_INPUT_BYTES`] is that bound. It is set
+/// here so the cap is a written value and not tonic's default, which a
+/// dependency bump could change. A request over it is refused with
+/// `OUT_OF_RANGE` (tonic 0.14's code for it) before any handler runs. The gateway caps an HTTP body
+/// at 1 MiB, which a direct caller does not meet.
+///
+/// There is no encoding cap: a reply holds at most what a request held.
+pub const MAX_DECODING_MESSAGE_BYTES: usize = crate::scan::MAX_INPUT_BYTES;
+
 /// Both services this binary serves, on the one listener `server` binds
 /// (M12): `MemoryService` and recall's `RetrievalProviderService`, over the
 /// same `Memory` and so the same channels and ceilings. The binary's boot and
@@ -369,8 +382,14 @@ impl Memory {
 /// the pod serves.
 pub fn routes(server: &mut Server, memory: Memory) -> Router {
     server
-        .add_service(MemoryServiceServer::new(memory.clone()))
-        .add_service(RetrievalProviderServiceServer::new(memory))
+        .add_service(
+            MemoryServiceServer::new(memory.clone())
+                .max_decoding_message_size(MAX_DECODING_MESSAGE_BYTES),
+        )
+        .add_service(
+            RetrievalProviderServiceServer::new(memory)
+                .max_decoding_message_size(MAX_DECODING_MESSAGE_BYTES),
+        )
 }
 
 /// Run a handler body under the telemetry record its handler opened. The

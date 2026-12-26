@@ -22,16 +22,15 @@
 # carry their own, differing only in the port and the default client list;
 # the comments here are the shared reasoning and are not re-derived per chart.
 #
-# WHY THIS DEFAULTS OFF, AND IT IS NOT THE REASON `autoscaling.enabled` IS OFF.
-# That default exists because KEDA's CRD may be absent and the chart would then
-# not install at all. A NetworkPolicy is core API and installs everywhere, so
-# that arm of D80 does not reach it; D80's fail-closed rule, read alone, argues
-# for `true`. The reason is ASYMMETRIC COST: a wrong policy on an enforcing CNI
-# is an outage, and an absent one is no worse than today. The allow-list below
-# is correct for THIS deployment and is an assertion about somebody else's
-# topology anywhere else. An adopter with an enforcing CNI turns it on with one
-# value and gets the whole baseline; an adopter whose topology differs is not
-# handed a silent partition on first install.
+# WHY THIS DEFAULTS ON (yaadgaar 1181). `memory` trusts the caller's Scope, and
+# only the gateway attests it, so a pod that reaches 50052 directly can claim any
+# scope. D80's fail-closed rule argues for `true`, and that rule now wins over
+# the asymmetric-cost reason this default once carried (a wrong policy on an
+# enforcing CNI is an outage, an absent one no worse than before). The cost is
+# bounded: the allow-list is a value, and the default admits the one caller that
+# exists. An adopter whose topology differs sets `networkPolicy.clients`, or
+# sets `networkPolicy.enabled: false`. `autoscaling.enabled` stays off for a
+# different reason: KEDA's CRD may be absent and the chart would not install.
 #
 # THE ALLOW-LIST IS A VALUE, NEVER A PATCH (D80 — configuration is the seam).
 # `networkPolicy.clients` holds workload names and each becomes a

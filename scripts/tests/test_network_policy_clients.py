@@ -18,11 +18,12 @@ EXPECTED_CLIENTS = ["gateway"]
 def test_values_yaml_lists_the_gateway_alone():
     values = yaml.safe_load((CHART / "values.yaml").read_text())
     assert values["networkPolicy"]["clients"] == EXPECTED_CLIENTS
-    assert values["networkPolicy"]["enabled"] is False
+    assert values["networkPolicy"]["enabled"] is True
 
 
 def test_the_rendered_policy_admits_exactly_the_gateway_on_50052_and_has_no_egress():
-    result = render(CHART, "--set", "networkPolicy.enabled=true")
+    # NO `--set`: the policy renders at the chart's defaults (yaadgaar 1181).
+    result = render(CHART)
     assert result.returncode == 0, result.stderr
     policies = [o for o in objects(result.stdout) if o["kind"] == "NetworkPolicy"]
     assert len(policies) == 1
@@ -37,3 +38,9 @@ def test_the_rendered_policy_admits_exactly_the_gateway_on_50052_and_has_no_egre
     assert len(grpc) == 1
     admitted = [peer["podSelector"]["matchLabels"]["app"] for peer in grpc[0]["from"]]
     assert admitted == EXPECTED_CLIENTS
+
+
+def test_the_policy_can_still_be_turned_off():
+    result = render(CHART, "--set", "networkPolicy.enabled=false")
+    assert result.returncode == 0, result.stderr
+    assert not [o for o in objects(result.stdout) if o["kind"] == "NetworkPolicy"]
