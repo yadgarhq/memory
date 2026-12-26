@@ -711,6 +711,23 @@ message Idempotency {
   string key = 1;
 }
 
+// The owner level of a named item (D34, ADR-1618, ADR-1683). Resolution takes
+// the first level that holds the name, in the order SYSTEM, ORG, TEAM, USER:
+// a SYSTEM or ORG name is final, a TEAM name is final below ORG, and a USER row
+// wins only where no governed row holds the name. The numbers below follow that
+// order: the lowest number resolves first (AO5 (c), ruled 2026-12-26, task
+// 1041). A listing by level order starts with SYSTEM. Visibility widens
+// PRIVATE, TEAM, ORG. A level is stored and never derived from Visibility: an
+// ORG row and a SYSTEM row are both VISIBILITY_ORG.
+enum Level {
+  // Never persisted. A write that names it is refused at validation.
+  LEVEL_UNSPECIFIED = 0;
+  LEVEL_SYSTEM = 1;
+  LEVEL_ORG = 2;
+  LEVEL_TEAM = 3;
+  LEVEL_USER = 4;
+}
+
 // THE CROSS-MODULE REASON-TOKEN LIST (ADR-1625, placed here by ADR-1786).
 //
 // A refusal listed here carries a message that starts with an upper-case
@@ -741,3 +758,18 @@ message Idempotency {
 //                               finish, because the input was too large or the
 //                               scan deadline passed, and nothing is written
 //                               (ADR-1672; ADR-1702 QQ6).
+//   UNRESOLVED_NAME             NOT_FOUND: a name with no candidate at any
+//                               level (yadgar.agentpromptapi.v1; ADR-1625).
+//   UNRESOLVED_DISCIPLINE       FAILED_PRECONDITION: a discipline that a
+//                               pattern composes has no candidate
+//                               (yadgar.agentpromptapi.v1; ADR-1625).
+//   AMBIGUOUS_LEVEL             FAILED_PRECONDITION: no SYSTEM or ORG row
+//                               holds the name, and two of the caller's teams
+//                               do (yadgar.agentpromptapi.v1; ADR-1625).
+//   SEEDED_READ_ONLY            FAILED_PRECONDITION: an edit or remove of a row
+//                               that the seeder writes (yadgar.agentpromptapi.v1;
+//                               ADR-1706).
+//   BLOCK_BUDGET                RESOURCE_EXHAUSTED: a block create, or an edit
+//                               that raises byte_cap, takes the owner over 10
+//                               live blocks or 16,384 bytes of byte_cap in one
+//                               project (yadgar.blockapi.v1; ADR-1689).

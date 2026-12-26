@@ -15,7 +15,8 @@ ids and fail open). The build plan is `plans/the-memory-module.md`.
 
 ## What this release serves
 
-Stage M5 of the plan: the six `MemoryService` RPCs, and M15's `AdjustHeat`.
+Stage M5 of the plan: the six `MemoryService` RPCs, M15's `AdjustHeat`, and
+M27's `ListHeatTargets`.
 
 | RPC                 | memory-db call     | tag call                                                        |
 | ------------------- | ------------------ | --------------------------------------------------------------- |
@@ -26,6 +27,7 @@ Stage M5 of the plan: the six `MemoryService` RPCs, and M15's `AdjustHeat`.
 | `BatchReadMemories` | `BatchGetMemories` | one `BatchGetTags` over the distinct ids, fail open             |
 | `FindMemories`      | `ListMemories`     | one `BatchGetTags` over the distinct ids of the page, fail open |
 | `AdjustHeat`        | `AdjustHeat`       | none                                                            |
+| `ListHeatTargets`   | `ListHeatTargets`  | none                                                            |
 
 - **A tagged write** calls `ResolveTags` with the submitted names,
   `reject_unknown = false` and key `memory:<key>`. memory-db receives the
@@ -38,13 +40,17 @@ Stage M5 of the plan: the six `MemoryService` RPCs, and M15's `AdjustHeat`.
 - **memory refuses**, with `INVALID_ARGUMENT` and before any upstream call: an
   empty idempotency key on a write, a key over 255 characters, an
   `anchor_reason` over 1,024 bytes, an edit mask naming `heat` or `stability`,
-  and a negative `page_size`.
-- **`AdjustHeat` admits the heat module only** (ADR-1834). The caller's
+  and a negative `page_size` on `FindMemories`.
+- **`AdjustHeat` and `ListHeatTargets` admit the heat module only**
+  (ADR-1834, M27). Both verbs use the same constant. The caller's
   verified client certificate must have the common name `heat-caller`, a code
   constant and not a chart value. Every other caller, the gateway included,
   and a caller with no certificate or no common name, gets
   `PERMISSION_DENIED` before any other check and before any upstream call.
   Each refusal counts once on `yadgar_memory_caller_refused_total{caller}`.
+- **`ListHeatTargets` adds no check after the gate.** memory sends memory-db
+  the request as given and returns the page as given. The page bounds, the
+  token and every refusal are memory-db's.
 - **Every other refusal** from memory-db or tag reaches the caller unchanged,
   code and message.
 

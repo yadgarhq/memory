@@ -35,6 +35,9 @@
 pub mod fake_db;
 /// A scripted `TagService`: delays, chosen answers, recorded deadlines.
 pub mod fake_tag;
+/// A test authority, client leaves and the real routes on a TLS listener,
+/// for the `heat-caller` gate tests (ADR-1834).
+pub mod tls;
 
 use std::io::{BufRead, BufReader, Read};
 use std::os::unix::process::ExitStatusExt;

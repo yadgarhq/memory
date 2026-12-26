@@ -1,6 +1,6 @@
-//! The seven `MemoryService` handlers. Split out of `service.rs` along the seam
+//! The eight `MemoryService` handlers. Split out of `service.rs` along the seam
 //! its `mod handlers;` documents: the trait implementation is here, and
-//! everything it calls stayed there, in `tags`, or in `caller` (`AdjustHeat`).
+//! everything it calls stayed there, in `tags`, or in `caller` (`AdjustHeat`, `ListHeatTargets`).
 //!
 //! Each handler checks what the logic tier refuses before any upstream call,
 //! then makes its calls under one `Deadline` (ADR-1019).
@@ -292,6 +292,16 @@ impl MemoryService for Memory {
         request: Request<api::AdjustHeatRequest>,
     ) -> Result<Response<api::AdjustHeatResponse>, Status> {
         self.adjust_heat_as(caller_common_name(&request).as_deref(), request)
+            .await
+    }
+
+    /// The same gate as `adjust_heat`, with the same constant (M27,
+    /// ADR-1834): the name is read here, before the request is consumed.
+    async fn list_heat_targets(
+        &self,
+        request: Request<api::ListHeatTargetsRequest>,
+    ) -> Result<Response<api::ListHeatTargetsResponse>, Status> {
+        self.list_heat_targets_as(caller_common_name(&request).as_deref(), request)
             .await
     }
 }

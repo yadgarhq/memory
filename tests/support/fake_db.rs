@@ -46,6 +46,7 @@ pub enum Seen {
     Delete(db::DeleteMemoryRequest),
     Search(db::SearchMemoriesRequest),
     AdjustHeat(db::AdjustHeatRequest),
+    HeatTargets(db::ListHeatTargetsRequest),
 }
 
 #[derive(Default)]
@@ -64,6 +65,10 @@ struct State {
     hold_search: bool,
     /// When set, `AdjustHeat` records the request and then never answers.
     hold_adjust_heat: bool,
+    /// What `ListHeatTargets` answers (M27): the page, passed through as given.
+    heat_targets: db::ListHeatTargetsResponse,
+    /// When set, `ListHeatTargets` records the request and then never answers.
+    hold_heat_targets: bool,
     next: u64,
 }
 
@@ -199,6 +204,28 @@ impl FakeDb {
             .into_iter()
             .filter_map(|s| match s {
                 Seen::AdjustHeat(r) => Some(r),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Make `ListHeatTargets` answer this page (M27).
+    pub fn heat_targets_answer(&self, page: db::ListHeatTargetsResponse) {
+        self.state().heat_targets = page;
+    }
+
+    /// Make `ListHeatTargets` hold: it records the request and never answers,
+    /// so only a bound (the caller's deadline or the ceiling) ends the call.
+    pub fn hold_heat_targets(&self) {
+        self.state().hold_heat_targets = true;
+    }
+
+    /// Every `ListHeatTargets` request so far (M27).
+    pub fn heat_target_lists(&self) -> Vec<db::ListHeatTargetsRequest> {
+        self.seen()
+            .into_iter()
+            .filter_map(|s| match s {
+                Seen::HeatTargets(r) => Some(r),
                 _ => None,
             })
             .collect()
@@ -440,6 +467,24 @@ impl MemoryDbService for FakeDb {
             .ok_or_else(|| Status::not_found("no such memory"))?;
         row.heat = row.heat * req.decay + req.delta;
         Ok(Response::new(db::AdjustHeatResponse { heat: row.heat }))
+    }
+
+    /// The page set with `heat_targets_answer`, as given (M27). memory-db's
+    /// paging, bounds and refusals are memory-db's tests (M26); what memory
+    /// must be held to is what it sends and that it passes the answer on.
+    async fn list_heat_targets(
+        &self,
+        request: Request<db::ListHeatTargetsRequest>,
+    ) -> Result<Response<db::ListHeatTargetsResponse>, Status> {
+        self.record(
+            "ListHeatTargets",
+            &request,
+            Seen::HeatTargets(request.get_ref().clone()),
+        )?;
+        if self.state().hold_heat_targets {
+            std::future::pending::<()>().await;
+        }
+        Ok(Response::new(self.state().heat_targets.clone()))
     }
 }
 

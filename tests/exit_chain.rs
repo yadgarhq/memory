@@ -336,4 +336,11 @@ impl MemoryDbService for HeldHandler {
     ) -> Result<Response<db::AdjustHeatResponse>, Status> {
         unused("AdjustHeat")
     }
+
+    async fn list_heat_targets(
+        &self,
+        _: Request<db::ListHeatTargetsRequest>,
+    ) -> Result<Response<db::ListHeatTargetsResponse>, Status> {
+        unused("ListHeatTargets")
+    }
 }

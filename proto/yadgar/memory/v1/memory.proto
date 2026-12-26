@@ -283,6 +283,42 @@ message AdjustHeatResponse {
   double heat = 1;
 }
 
+// ListHeatTargets lists the memories the heat module decays (MO15 (a), MO19,
+// ADR-1842). It is a read: it writes nothing, heat included. It is not one of
+// the Reads in the file header, because it does not use Scope as reach.
+//
+//   - Scope is telemetry only. memory-db reads no field of it for reach. It
+//     does not refuse a Scope that states no owner_reads_own_record, and a
+//     Scope that names no user still returns the rows of every owner (MO16).
+//   - Live rows only: a soft-deleted memory and a memory whose valid_until has
+//     passed are not returned (ADR-1637). PRIVATE rows are returned: the
+//     verb returns ids and owners, never content.
+//   - A seeded memory is not returned once memory-db stores an origin
+//     (ADR-1708). Until then, every live row is returned. The filter is
+//     added by the seeds work, in the same change as the AdjustHeat refusal.
+//   - Order: keyset on id (UUIDv7, so creation order).
+//   - page_size: 0 gives 500. Above 1,000 gives 1,000. A negative value is
+//     INVALID_ARGUMENT. An unreadable page_token is INVALID_ARGUMENT.
+//   - Only memory calls it. memory-db admits it from the client certificate
+//     name of memory only (MO16 (a)). Any other name, or no name, is
+//     PERMISSION_DENIED and no row is read.
+message ListHeatTargetsRequest {
+  yadgar.common.v1.Scope scope = 1; // telemetry only; no reach (MO16)
+  int32 page_size = 2;
+  string page_token = 3;
+}
+message HeatTarget {
+  string id = 1;
+  // user_id is the owner of the row. project_id is the project of the row,
+  // empty when the row has none. No other field is set. AdjustHeat with this
+  // Scope passes the reach of AdjustHeat (owner + project + LIVE, ADR-1834).
+  yadgar.common.v1.Scope scope = 2;
+}
+message ListHeatTargetsResponse {
+  repeated HeatTarget targets = 1;
+  string next_page_token = 2; // empty on the last page
+}
+
 // Coarse, domain-shaped, one call per business operation and per transaction
 // (D5). No generic query, no exposed begin/commit.
 service MemoryDbService {
@@ -303,4 +339,8 @@ service MemoryDbService {
   // AdjustHeatRequest, the seeded-memory refusal (ADR-1708) included. Only
   // memory calls it, for the heat module (ADR-1720).
   rpc AdjustHeat(AdjustHeatRequest) returns (AdjustHeatResponse);
+  // The ids and owners of the live, non-seeded memories, paged, for the heat
+  // module's decay pass (ADR-1842). Every rule is on ListHeatTargetsRequest.
+  // Only memory calls it. A read: it writes nothing, heat included.
+  rpc ListHeatTargets(ListHeatTargetsRequest) returns (ListHeatTargetsResponse);
 }
