@@ -2444,9 +2444,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "yadgar-dial"
+version = "0.1.0"
+source = "git+https://github.com/yadgarhq/dial.git?tag=v0.3.1#a1e875678b3889e438cce394d0a0d03f737cb284"
+dependencies = [
+ "metrics",
+ "rustls",
+ "rustls-pki-types",
+ "thiserror",
+ "tokio",
+ "tonic",
+ "tracing",
+]
+
+[[package]]
 name = "yadgar-lifecycle"
 version = "0.1.0"
 source = "git+https://github.com/yadgarhq/lifecycle.git?tag=v0.5.0#161593f62ede7c78ea53456c1e324e6f990e9632"
+dependencies = [
+ "metrics",
+ "rustls",
+ "rustls-pki-types",
+ "serde",
+ "serde_norway",
+ "sha2",
+ "thiserror",
+ "tokio",
+ "tonic",
+ "tracing",
+ "x509-parser",
+]
+
+[[package]]
+name = "yadgar-lifecycle"
+version = "0.1.0"
+source = "git+https://github.com/yadgarhq/lifecycle.git?tag=v0.5.2#56d5186855c4b23b5b65c42a267b2c9ef5c7f02b"
 dependencies = [
  "metrics",
  "rustls",
@@ -2480,8 +2512,8 @@ dependencies = [
  "tonic-prost-build",
  "tracing",
  "tracing-subscriber",
- "yadgar-dial",
- "yadgar-lifecycle",
+ "yadgar-dial 0.1.0 (git+https://github.com/yadgarhq/dial.git?tag=v0.3.1)",
+ "yadgar-lifecycle 0.1.0 (git+https://github.com/yadgarhq/lifecycle.git?tag=v0.5.2)",
  "yadgar-secret-scan",
  "yadgar-tag-contract",
  "yadgar-telemetry",
@@ -2516,8 +2548,8 @@ dependencies = [
  "tracing-subscriber",
  "unicode-normalization",
  "yadgar-cache",
- "yadgar-dial",
- "yadgar-lifecycle",
+ "yadgar-dial 0.1.0 (git+https://github.com/yadgarhq/dial.git?tag=v0.3.0)",
+ "yadgar-lifecycle 0.1.0 (git+https://github.com/yadgarhq/lifecycle.git?tag=v0.5.0)",
  "yadgar-telemetry",
 ]
 
