@@ -238,6 +238,55 @@ async fn a_sealed_payload_that_does_not_decode_is_refused_with_no_upstream_call(
     assert!(p.stub.calls().is_empty());
 }
 
+/// #1289 (optional part): a job whose `target` is not `MEMORY_CREATE` is
+/// INVALID_ARGUMENT before the seal verify, and calls nothing. The seal does
+/// not cover `target`, so with one Secret reused for memory and wiki a
+/// misrouted job would verify. A wrong target with a BAD seal is the target's
+/// refusal and the seal counter stays at zero: the check is before the verify.
+#[test]
+fn a_job_for_another_target_is_refused_before_the_seal_verify() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let recorder = DebuggingRecorder::new();
+    let snapshotter = recorder.snapshotter();
+    metrics::with_local_recorder(&recorder, || {
+        runtime.block_on(async {
+            let p = producer().await;
+            let keys = keys_of(&p);
+            for target in [WriteTarget::WikiCreate, WriteTarget::Unspecified] {
+                let mut sealed = job(&keys, "k1", payload("the body", &[]));
+                sealed.target = target as i32;
+                let mut forged = sealed.clone();
+                *forged.seal.last_mut().unwrap() ^= 1;
+                for (what, req) in [("a valid seal", sealed), ("a bad seal", forged)] {
+                    let refused = apply(&p, W, req).await.expect_err(what);
+                    assert_eq!(
+                        refused.code(),
+                        Code::InvalidArgument,
+                        "{target:?}, {what}: {refused:?}"
+                    );
+                    assert!(
+                        refused.message().contains("MEMORY_CREATE"),
+                        "{target:?}, {what}: {refused:?}"
+                    );
+                }
+            }
+            assert_eq!(p.db.calls(), 0);
+            assert!(p.stub.calls().is_empty());
+        })
+    });
+    let counted: Vec<DebugValue> = snapshotter
+        .snapshot()
+        .into_vec()
+        .into_iter()
+        .filter(|(k, ..)| k.kind() == MetricKind::Counter && k.key().name() == SEAL_REFUSED)
+        .map(|(.., v)| v)
+        .collect();
+    assert!(counted.is_empty(), "the seal was verified: {counted:?}");
+}
+
 /// QU7: while tag answers UNAVAILABLE, the apply is UNAVAILABLE and
 /// memory-db is not called (tag fails closed).
 #[tokio::test]

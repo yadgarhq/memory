@@ -2,7 +2,8 @@
 //! admits the heat module's leaf, and nobody else, on these two verbs.**
 //!
 //! memory's per-caller certificate gate. Every other `MemoryService` verb is
-//! the gateway's to call and is not gated here. `AdjustHeat` moves heat, which
+//! the gateway's to call. Those verbs admit every caller but one: they
+//! refuse `write`'s leaf (see below). `AdjustHeat` moves heat, which
 //! no caller may write (memoryapi.proto header), so it is the heat module's
 //! alone (ADR-1720). `ListHeatTargets` returns the ids and owners of every
 //! owner's live memories for heat's decay pass, so it is heat's alone too
@@ -28,6 +29,20 @@
 //! because the peer chain lives on its extensions, and hands it here. There is
 //! no test-only bypass in the gate: a test drives a seam with the name a
 //! handshake would have produced.
+//!
+//! **THE OTHER VERBS REFUSE `write`'S LEAF, AND ADMIT EVERY OTHER CALLER**
+//! (yaadgaar #1289; option (a), taken under ADR-1804). `write` must reach
+//! this port for `ApplyQueuedWrite`, and `service::routes` serves
+//! `MemoryService` and `RetrievalProviderService` on the same port. So
+//! without this refusal a `write` pod could call `CreateMemory`,
+//! `EditMemory` or `RemoveMemory` with any `Scope`, and the seal would never
+//! run. The read verbs and `Search` (`crate::provider`) refuse it too,
+//! because they would leak any owner's memories. [`refuse`] runs first in
+//! each of those handlers, before any upstream call and before any state
+//! change. A call with no name, or with any other name, passes as before: an
+//! install with `clientAuth` off, or a caller that presents no certificate
+//! under `optional`, carries no name, so it needs no staged rollout. `SubmitMemory`, `AdjustHeat` and `ListHeatTargets` admit one
+//! other name only, so they refuse `write`'s leaf already.
 //!
 //! **`Call::start` IS THE FIRST STATEMENT OF EACH SEAM**, so no path through
 //! it, the refusal included, avoids its telemetry record
@@ -109,6 +124,31 @@ pub(super) fn admit_only(
         "{rpc} admits {who}: the client certificate must name {expected:?}, and this one \
          names {}",
         caller.map_or_else(|| "no caller".to_string(), |c| format!("{c:?}"))
+    )))
+}
+
+/// Refuse `refused` on `rpc` and admit everything else, `None` included
+/// (yaadgaar #1289). The opposite of [`admit_only`]: it closes one name out
+/// and leaves the verb open to every other caller.
+///
+/// The name is compared EXACTLY, as in [`admit_only`]. The refusal is counted
+/// on [`CALLER_REFUSED`] and logged with the verb.
+pub(crate) fn refuse(
+    rpc: &'static str,
+    refused: &'static str,
+    caller: Option<&str>,
+) -> Result<(), Status> {
+    if caller != Some(refused) {
+        return Ok(());
+    }
+    metrics::counter!(CALLER_REFUSED, "caller" => refused).increment(1);
+    tracing::warn!(
+        rpc,
+        caller = refused,
+        "refused a call from a client certificate this verb refuses"
+    );
+    Err(Status::permission_denied(format!(
+        "{rpc} refuses the client certificate named {refused:?} (yaadgaar #1289)"
     )))
 }
 
@@ -214,4 +254,27 @@ impl Memory {
 /// The rows a `ListHeatTargets` page carries, for its telemetry record.
 fn targets(page: &api::ListHeatTargetsResponse) -> usize {
     page.targets.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_exact_name_is_refused() {
+        let refused = refuse("R", WRITE_CALLER, Some(WRITE_CALLER)).unwrap_err();
+        assert_eq!(refused.code(), tonic::Code::PermissionDenied);
+        assert!(refused.message().contains(WRITE_CALLER), "{refused:?}");
+        for caller in [
+            None,
+            Some(GATEWAY_CALLER),
+            Some(HEAT_CALLER),
+            Some("write-caller "),
+            Some("Write-Caller"),
+            Some("write-caller-2"),
+            Some(""),
+        ] {
+            assert!(refuse("R", WRITE_CALLER, caller).is_ok(), "{caller:?}");
+        }
+    }
 }

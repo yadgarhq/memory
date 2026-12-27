@@ -8,6 +8,17 @@
 //! `queue-db`'s credentials, can create a memory as another user: a forged or
 //! altered job fails the verify.
 //!
+//! **THE SEAL DOES NOT PROTECT AGAINST `write`; THE CALLER GATE DOES.**
+//! `write` reaches this port (`networkPolicy.clients`), and
+//! `service::routes` serves `MemoryService` and `RetrievalProviderService`
+//! on the same port as `WriteSinkService`. Every verb of both refuses
+//! `write`'s client leaf with `PERMISSION_DENIED` before any upstream call
+//! (yaadgaar #1289, `caller::refuse`), so a compromised `write` cannot call
+//! `CreateMemory`, `EditMemory`, `RemoveMemory` or `Search` directly with a
+//! forged `Scope`. That gap is closed. Under `clientAuth` off, and under
+//! `optional` when a caller presents no certificate, the call carries no
+//! name, so the gate cannot tell `write` apart there.
+//!
 //! **THE LAYOUT** (QO3 (a), taken under ADR-1804): one byte of key id, then
 //! the 32-byte HMAC-SHA256. 33 bytes, inside the 1-64 the proto allows. The
 //! sink verifies with the key the id names, so a job sealed under the previous

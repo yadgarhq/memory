@@ -1,6 +1,12 @@
 //! `RetrievalProviderService`, memory's side of recall's fan-out
 //! (`yadgar.recall.v1`, plans/the-memory-module.md, M12).
 //!
+//! **`write`'S LEAF IS REFUSED FIRST** (yaadgaar #1289). `service::routes`
+//! serves this service on the port `write` reaches for `ApplyQueuedWrite`,
+//! so `Search` refuses the `write-caller` client certificate with
+//! `PERMISSION_DENIED` before the memory-db call (`service::caller::refuse`).
+//! No name and every other name pass.
+//!
 //! **ONE CALL, NO TAG HOP.** `Search` is one `SearchMemories` on memory-db,
 //! inside the caller's deadline and the memory-db ceiling (ADR-1019), and
 //! nothing else:
@@ -30,13 +36,14 @@
 
 use tonic::{Code, Request, Response, Status};
 use yadgar_dial::Deadline;
+use yadgar_lifecycle::serve_tls::caller_common_name;
 use yadgar_telemetry::observe::Call;
 use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
 
 use crate::pb::yadgar::memory::v1 as db;
 use crate::pb::yadgar::recall::v1::retrieval_provider_service_server::RetrievalProviderService;
 use crate::pb::yadgar::recall::v1::{Candidate, ScoreKind, SearchRequest, SearchResponse};
-use crate::service::{observed, tel_scope, Memory, SERVICE};
+use crate::service::{observed, refuse, tel_scope, Memory, SERVICE, WRITE_CALLER};
 
 /// The name every candidate carries in `Candidate.provider`, and the one
 /// recall registers this provider under.
@@ -88,9 +95,11 @@ impl RetrievalProviderService for Memory {
         request: Request<SearchRequest>,
     ) -> Result<Response<SearchResponse>, Status> {
         let deadline = Deadline::of(&request);
+        let caller = caller_common_name(&request);
         let req = request.into_inner();
         let call = Call::start(SERVICE, "Search", Kind::Read, tel_scope(req.scope.as_ref()));
         observed(call, candidates, async move {
+            refuse("Search", WRITE_CALLER, caller.as_deref())?;
             let sent = search_memories(req);
             let answer = self
                 .db(deadline, "SearchMemories", sent, |mut c, r| async move {
