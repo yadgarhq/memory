@@ -117,15 +117,22 @@ fn optional(out: &mut Vec<u8>, tag: u8, value: Option<&str>) {
     }
 }
 
-/// The request-only refusals memory-db makes on a create, made here so a
-/// queued job does not carry them to a notice: non-empty content, a known
-/// visibility, PROJECT with a project, and the team rule.
-fn check_create(scope: Option<&Scope>, req: &api::SubmitMemoryRequest) -> Result<(), Status> {
-    if req.content.is_empty() {
+/// The refusal of empty content, shared by `SubmitMemory` and `CreateMemory`
+/// so the queued and the synchronous path give one answer.
+pub(super) fn check_content(content: &str) -> Result<(), Status> {
+    if content.is_empty() {
         return Err(Status::invalid_argument(
             "content is empty; a memory holds text",
         ));
     }
+    Ok(())
+}
+
+/// The request-only refusals memory-db makes on a create, made here so a
+/// queued job does not carry them to a notice: non-empty content, a known
+/// visibility, PROJECT with a project, and the team rule.
+fn check_create(scope: Option<&Scope>, req: &api::SubmitMemoryRequest) -> Result<(), Status> {
+    check_content(&req.content)?;
     let team_ids = scope.map_or(&[][..], |s| s.team_ids.as_slice());
     let project = scope.map_or("", |s| s.project_id.as_str());
     let visibility = Visibility::try_from(req.visibility).map_err(|_| {

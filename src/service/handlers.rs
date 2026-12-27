@@ -11,6 +11,7 @@ use yadgar_lifecycle::serve_tls::caller_common_name;
 use yadgar_telemetry::observe::Call;
 use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
 
+use super::submit::check_content;
 use super::tags::distinct;
 use super::{
     check_anchor_reason, check_mask, check_page_size, observed, one, scanned_fields, tel_scope,
@@ -287,6 +288,7 @@ impl Memory {
         req: api::CreateMemoryRequest,
     ) -> Result<api::CreateMemoryResponse, Status> {
         let key = write_key(req.idempotency.as_ref())?.to_string();
+        check_content(&req.content)?;
         check_anchor_reason(req.anchor_reason.as_ref())?;
         // M23: the scan before any upstream call, ResolveTags included.
         let every = |_: &str| true;
