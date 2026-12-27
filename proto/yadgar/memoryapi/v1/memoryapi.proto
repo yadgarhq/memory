@@ -201,6 +201,45 @@ message AdjustHeatResponse {
   double heat = 1;
 }
 
+// The ids and owners of the live, non-seeded memories, paged, for the heat
+// module's decay pass (MO15 (a), MO19, ADR-1842). memory forwards it to
+// memory-db's ListHeatTargets. The gateway serves no tool for this verb. A
+// read: it writes nothing, heat included.
+//
+// ONLY THE HEAT MODULE IS ADMITTED, as for AdjustHeat (ADR-1834). memory
+// admits ListHeatTargets only when the peer's verified client certificate has
+// the common name `heat-caller`. Any other name, the gateway's included, and
+// no name at all, is refused with PERMISSION_DENIED before any upstream call.
+// Every other answer is memory-db's, passed through unchanged (memory/v1
+// ListHeatTargetsRequest).
+//
+//   - Scope is telemetry only. It gives no reach. A Scope that names no user
+//     still returns the rows of every owner.
+//   - Live rows only: a soft-deleted memory and a memory whose valid_until has
+//     passed are not returned (ADR-1637). PRIVATE rows are returned: the
+//     verb returns ids and owners, never content.
+//   - A seeded memory is not returned once memory-db stores an origin
+//     (ADR-1708). Until then, every live row is returned.
+//   - Order: keyset on id (UUIDv7, so creation order).
+//   - page_size: 0 gives 500. Above 1,000 gives 1,000. A negative value is
+//     INVALID_ARGUMENT. An unreadable page_token is INVALID_ARGUMENT.
+message ListHeatTargetsRequest {
+  yadgar.common.v1.Scope scope = 1; // telemetry only; no reach
+  int32 page_size = 2;
+  string page_token = 3;
+}
+message HeatTarget {
+  string id = 1;
+  // user_id is the owner of the row. project_id is the project of the row,
+  // empty when the row has none. No other field is set. AdjustHeat with this
+  // Scope passes the reach of AdjustHeat (owner + project + LIVE, ADR-1834).
+  yadgar.common.v1.Scope scope = 2;
+}
+message ListHeatTargetsResponse {
+  repeated HeatTarget targets = 1;
+  string next_page_token = 2; // empty on the last page
+}
+
 service MemoryService {
   rpc CreateMemory(CreateMemoryRequest) returns (CreateMemoryResponse);
   rpc ReadMemory(ReadMemoryRequest) returns (ReadMemoryResponse);
@@ -210,4 +249,6 @@ service MemoryService {
   rpc RemoveMemory(RemoveMemoryRequest) returns (RemoveMemoryResponse);
   // The heat module only; see AdjustHeatRequest.
   rpc AdjustHeat(AdjustHeatRequest) returns (AdjustHeatResponse);
+  // The heat module only; see ListHeatTargetsRequest.
+  rpc ListHeatTargets(ListHeatTargetsRequest) returns (ListHeatTargetsResponse);
 }

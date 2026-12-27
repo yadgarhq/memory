@@ -10,27 +10,19 @@
 
 mod support;
 
-use std::io::Write as _;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use metrics_util::debugging::{DebugValue, DebuggingRecorder};
 use metrics_util::MetricKind;
-use rcgen::{
-    BasicConstraints, CertificateParams, CertifiedIssuer, DnType, ExtendedKeyUsagePurpose, IsCa,
-    KeyPair, KeyUsagePurpose,
-};
 use support::fake_db::{channel, port_of, rig, secret_scan, FakeDb, Rig, CEILING};
-use tokio_stream::wrappers::TcpListenerStream;
+use support::tls::{pki, serve_tls, Leaf, SERVED_NAME};
 use tonic::transport::{Certificate, ClientTlsConfig, Endpoint, Identity};
 use tonic::{Code, Request};
 use yadgar_memory::pb::yadgar::common::v1 as common;
 use yadgar_memory::pb::yadgar::memoryapi::v1 as api;
 use yadgar_memory::pb::yadgar::memoryapi::v1::memory_service_client::MemoryServiceClient;
 use yadgar_memory::pb::yadgar::memoryapi::v1::memory_service_server::MemoryService;
-use yadgar_memory::serve;
-use yadgar_memory::service::{self, Memory, CALLER_REFUSED, HEAT_CALLER, NO_CALLER};
+use yadgar_memory::service::{Memory, CALLER_REFUSED, HEAT_CALLER, NO_CALLER};
 
 /// The gateway's leaf name (ADR-0972): the caller most likely to reach this
 /// verb by mistake, and the one ADR-1834 names as refused.
@@ -372,134 +364,6 @@ async fn a_ceiling_cut_is_deadline_exceeded_naming_the_chart_key() {
 
 // ---------------------------------------------------------------------------
 // Real TLS: the name comes from a verified handshake.
-
-/// A test authority and the server certificate it issued for `localhost`.
-struct Pki {
-    ca: CertifiedIssuer<'static, KeyPair>,
-    ca_pem: String,
-    cert_pem: String,
-    key_pem: String,
-}
-
-/// A client leaf, PEM.
-struct Leaf {
-    cert_pem: String,
-    key_pem: String,
-}
-
-const SERVED_NAME: &str = "localhost";
-
-fn pki() -> Pki {
-    let ca_key = KeyPair::generate().unwrap();
-    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
-    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-    ca_params
-        .distinguished_name
-        .push(DnType::CommonName, "yadgar-memory heat test authority");
-    let ca = CertifiedIssuer::self_signed(ca_params, ca_key).unwrap();
-
-    let key = KeyPair::generate().unwrap();
-    let mut params = CertificateParams::new(vec![SERVED_NAME.to_string()]).unwrap();
-    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
-    params
-        .distinguished_name
-        .push(DnType::CommonName, SERVED_NAME);
-    let cert = params.signed_by(&key, &ca).unwrap();
-    Pki {
-        ca_pem: ca.pem(),
-        ca,
-        cert_pem: cert.pem(),
-        key_pem: key.serialize_pem(),
-    }
-}
-
-impl Pki {
-    /// A `clientAuth` leaf with common name `cn`, issued by this authority.
-    fn leaf(&self, cn: &str) -> Leaf {
-        let key = KeyPair::generate().unwrap();
-        let mut params = CertificateParams::new(vec![cn.to_string()]).unwrap();
-        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-        params.distinguished_name.push(DnType::CommonName, cn);
-        let cert = params.signed_by(&key, &self.ca).unwrap();
-        Leaf {
-            cert_pem: cert.pem(),
-            key_pem: key.serialize_pem(),
-        }
-    }
-}
-
-/// A PEM on disk that deletes itself: `ServerTls` takes paths (D80).
-struct TempPem(PathBuf);
-
-impl TempPem {
-    fn with(contents: &str) -> Self {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "yadgar-memory-heat-{}-{}.pem",
-            std::process::id(),
-            SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        let mut file = std::fs::File::create(&path).unwrap();
-        file.write_all(contents.as_bytes()).unwrap();
-        Self(path)
-    }
-}
-
-impl Drop for TempPem {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-/// The listener's limits at the chart defaults, through the shipped seam.
-fn limits() -> serve::ServerLimits {
-    let vars = [
-        ("LISTEN_MAX_CONCURRENT_STREAMS", "256"),
-        ("LISTEN_KEEPALIVE_INTERVAL_SECS", "30"),
-        ("LISTEN_KEEPALIVE_TIMEOUT_SECS", "10"),
-        ("LISTEN_MAX_HEADER_LIST_BYTES", "16384"),
-        ("LISTEN_MAX_CONNECTION_AGE_SECS", "1800"),
-    ];
-    serve::limits_from_lookup(|key| {
-        vars.iter()
-            .find(|(k, _)| *k == key)
-            .map(|(_, v)| v.to_string())
-    })
-    .expect("the chart defaults are valid")
-}
-
-/// The real routes (`service::routes`, as the pod serves them) over `memory`,
-/// on a TLS listener with client authentication `mode`, on 127.0.0.1. The
-/// PEM files are returned so they outlive the server's boot.
-async fn serve_tls(memory: Memory, p: &Pki, mode: &str) -> (u16, [TempPem; 3]) {
-    let cert = TempPem::with(&p.cert_pem);
-    let key = TempPem::with(&p.key_pem);
-    let ca = TempPem::with(&p.ca_pem);
-    let vars = [
-        ("LISTEN_TLS_ENABLED", "1".to_string()),
-        ("LISTEN_TLS_CERT_FILE", cert.0.display().to_string()),
-        ("LISTEN_TLS_KEY_FILE", key.0.display().to_string()),
-        ("LISTEN_TLS_CLIENT_AUTH", mode.to_string()),
-        ("LISTEN_TLS_CLIENT_CA_FILE", ca.0.display().to_string()),
-    ];
-    let tls = serve::from_lookup(|k| {
-        vars.iter()
-            .find(|(name, _)| *name == k)
-            .map(|(_, v)| v.clone())
-    })
-    .expect("a complete configuration")
-    .expect("TLS is on");
-    let mut builder = serve::builder(Some(&tls), &limits()).expect("a usable identity");
-    let router = service::routes(&mut builder, memory);
-    let (listener, addr) = support::fake_db::loopback().await;
-    tokio::spawn(async move {
-        let _ = router
-            .serve_with_incoming(TcpListenerStream::new(listener))
-            .await;
-    });
-    (addr.port(), [cert, key, ca])
-}
 
 /// Call `AdjustHeat` over TLS, presenting `leaf` when given. `Err(None)` is a
 /// transport refusal (no gRPC status came back).

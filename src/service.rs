@@ -18,9 +18,9 @@
 //!   first-occurrence order (ADR-1796); a read names the stored ids with one
 //!   `BatchGetTags` and fails open (ADR-1799).
 //!
-//! - the caller gate on `AdjustHeat` (`caller`, ADR-1834): only the client
-//!   leaf named `heat-caller` is admitted, and every other caller gets
-//!   `PERMISSION_DENIED` before any other check.
+//! - the caller gate on `AdjustHeat` and `ListHeatTargets` (`caller`,
+//!   ADR-1834, M27): only the client leaf named `heat-caller` is admitted, and
+//!   every other caller gets `PERMISSION_DENIED` before any other check.
 //!
 //! Every other answer, and every refusal `memory-db` or `tag` makes, reaches
 //! the caller UNCHANGED, code and message (`forwarded`).
@@ -51,11 +51,12 @@ use crate::pb::yadgar::recall::v1::retrieval_provider_service_server::RetrievalP
 use crate::pb::yadgar::tagapi::v1::tag_service_client::TagServiceClient;
 use crate::scan::{Fields, SecretScan};
 
-/// The caller gate on `AdjustHeat` (ADR-1834) and the verb behind it.
+/// The caller gate on `AdjustHeat` and `ListHeatTargets` (ADR-1834) and the
+/// two verbs behind it.
 mod caller;
 pub use caller::{CALLER_REFUSED, HEAT_CALLER, NO_CALLER};
 
-/// The seven `MemoryService` handlers. A child module, so it reaches `Memory`'s
+/// The eight `MemoryService` handlers. A child module, so it reaches `Memory`'s
 /// private fields and this file's helpers without widening them.
 mod handlers;
 /// The tag flow: resolve on a write, name on a read.

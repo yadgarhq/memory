@@ -1,10 +1,12 @@
-//! **THE CALLER GATE ON `AdjustHeat` (ADR-1834): memory admits the heat
-//! module's leaf, and nobody else, on this one verb.**
+//! **THE CALLER GATE ON `AdjustHeat` AND `ListHeatTargets` (ADR-1834): memory
+//! admits the heat module's leaf, and nobody else, on these two verbs.**
 //!
-//! memory's first per-caller certificate gate. Every other `MemoryService`
-//! verb is the gateway's to call and is not gated here; `AdjustHeat` moves
-//! heat, which no caller may write (memoryapi.proto header), so it is the heat
-//! module's alone (ADR-1720).
+//! memory's per-caller certificate gate. Every other `MemoryService` verb is
+//! the gateway's to call and is not gated here. `AdjustHeat` moves heat, which
+//! no caller may write (memoryapi.proto header), so it is the heat module's
+//! alone (ADR-1720). `ListHeatTargets` returns the ids and owners of every
+//! owner's live memories for heat's decay pass, so it is heat's alone too
+//! (M27, MO19, ADR-1842). Both verbs use the ONE constant [`HEAT_CALLER`].
 //!
 //! mTLS says "one of ours", not "which one". Every module's client leaf
 //! verifies against the same internal authority, so verification alone would
@@ -20,14 +22,15 @@
 //! gets `PERMISSION_DENIED` before any other check, an empty key included,
 //! and before any upstream call.
 //!
-//! **THE SEAM IS `adjust_heat_as(caller, req)`, AND IT IS THE ONLY PATH.** The
+//! **THE SEAMS ARE `adjust_heat_as(caller, req)` AND
+//! `list_heat_targets_as(caller, req)`, AND THEY ARE THE ONLY PATHS.** Each
 //! trait method reads the name off the request, before anything consumes it,
 //! because the peer chain lives on its extensions, and hands it here. There is
-//! no test-only bypass in the gate: a test drives `adjust_heat_as` with the
-//! name a handshake would have produced.
+//! no test-only bypass in the gate: a test drives a seam with the name a
+//! handshake would have produced.
 //!
-//! **`Call::start` IS THE FIRST STATEMENT OF `adjust_heat_as`**, so no path
-//! through it, the refusal included, avoids its telemetry record
+//! **`Call::start` IS THE FIRST STATEMENT OF EACH SEAM**, so no path through
+//! it, the refusal included, avoids its telemetry record
 //! (`observe-coverage`).
 
 use tonic::{Request, Response, Status};
@@ -39,8 +42,8 @@ use super::{observed, one, tel_scope, write_key, Memory, SERVICE};
 use crate::pb::yadgar::memory::v1 as db;
 use crate::pb::yadgar::memoryapi::v1 as api;
 
-/// The one client-certificate common name memory admits on `AdjustHeat`
-/// (ADR-1834).
+/// The one client-certificate common name memory admits on `AdjustHeat` and
+/// `ListHeatTargets` (ADR-1834; M27 uses this constant, not a second one).
 ///
 /// **A CONSTANT, NOT A KNOB**, after iam's `GATEWAY_CALLER` (ADR-0972). Which
 /// workload may write heat is a decision the ADR records, not a deployment's
@@ -64,24 +67,26 @@ pub const CALLER_REFUSED: &str = "yadgar_memory_caller_refused_total";
 /// The `caller` label value for a call that presented no common name.
 pub const NO_CALLER: &str = "none";
 
-/// Admit [`HEAT_CALLER`] and refuse everything else, `None` included.
+/// Admit [`HEAT_CALLER`] on `rpc` and refuse everything else, `None`
+/// included.
 ///
 /// The name is compared EXACTLY: no prefix, no case folding, because
 /// `platform` issues it exactly. The refusal is counted on
-/// [`CALLER_REFUSED`] and logged, because the one reader who sees it is an
-/// operator chasing a misissued leaf.
-fn admit(caller: Option<&str>) -> Result<(), Status> {
+/// [`CALLER_REFUSED`] and logged with the verb, because the one reader who
+/// sees it is an operator chasing a misissued leaf.
+fn admit(rpc: &'static str, caller: Option<&str>) -> Result<(), Status> {
     if caller == Some(HEAT_CALLER) {
         return Ok(());
     }
     let label = caller.unwrap_or(NO_CALLER);
     metrics::counter!(CALLER_REFUSED, "caller" => label.to_string()).increment(1);
     tracing::warn!(
+        rpc,
         caller = label,
-        "refused AdjustHeat from a client certificate that is not the heat module's (ADR-1834)"
+        "refused a heat verb from a client certificate that is not the heat module's (ADR-1834)"
     );
     Err(Status::permission_denied(format!(
-        "AdjustHeat admits the heat module only (ADR-1834): the client certificate must \
+        "{rpc} admits the heat module only (ADR-1834): the client certificate must \
          name {HEAT_CALLER:?}, and this one names {}",
         caller.map_or_else(|| "no caller".to_string(), |c| format!("{c:?}"))
     )))
@@ -114,7 +119,7 @@ impl Memory {
         let deadline = Deadline::of(&request);
         let req = request.into_inner();
         observed(call, one, async move {
-            admit(caller)?;
+            admit("AdjustHeat", caller)?;
             write_key(req.idempotency.as_ref())?;
             let sent = db::AdjustHeatRequest {
                 idempotency: req.idempotency,
@@ -132,4 +137,61 @@ impl Memory {
         })
         .await
     }
+
+    /// `ListHeatTargets` as `caller`: the gate, then memory-db (M27).
+    ///
+    /// After the gate, memory adds no check: the page bounds, the token and
+    /// every refusal are memory-db's (M26) and pass through unchanged, code
+    /// and message. The request goes to memory-db as given and the page comes
+    /// back as given, `HeatTarget.scope` included. A cut by the caller's
+    /// deadline or by the memory-db ceiling answers `DEADLINE_EXCEEDED`
+    /// (ADR-1019). Tags are not touched.
+    ///
+    /// Public so the gate tests in `tests/heat_targets.rs` can drive it with a
+    /// chosen name over the fake memory-db. The trait method is the only path
+    /// a network caller has, and it always passes the handshake's name.
+    pub async fn list_heat_targets_as(
+        &self,
+        caller: Option<&str>,
+        request: Request<api::ListHeatTargetsRequest>,
+    ) -> Result<Response<api::ListHeatTargetsResponse>, Status> {
+        let call = Call::start(
+            SERVICE,
+            "ListHeatTargets",
+            Kind::Read,
+            tel_scope(request.get_ref().scope.as_ref()),
+        );
+        let deadline = Deadline::of(&request);
+        let req = request.into_inner();
+        observed(call, targets, async move {
+            admit("ListHeatTargets", caller)?;
+            let sent = db::ListHeatTargetsRequest {
+                scope: req.scope,
+                page_size: req.page_size,
+                page_token: req.page_token,
+            };
+            let answer = self
+                .db(deadline, "ListHeatTargets", sent, |mut c, r| async move {
+                    c.list_heat_targets(r).await
+                })
+                .await?;
+            Ok(api::ListHeatTargetsResponse {
+                targets: answer
+                    .targets
+                    .into_iter()
+                    .map(|t| api::HeatTarget {
+                        id: t.id,
+                        scope: t.scope,
+                    })
+                    .collect(),
+                next_page_token: answer.next_page_token,
+            })
+        })
+        .await
+    }
+}
+
+/// The rows a `ListHeatTargets` page carries, for its telemetry record.
+fn targets(page: &api::ListHeatTargetsResponse) -> usize {
+    page.targets.len()
 }
