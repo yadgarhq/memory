@@ -295,3 +295,47 @@ fn a_missing_or_bad_secret_scan_deadline_refuses_the_boot() {
         assert!(line.contains("secretScan.deadlineMs"), "{value:?}: {line}");
     }
 }
+
+/// QUEUE QU7: with `QUEUE_HOST` set, any one of the queue hop's other
+/// variables unset refuses the boot naming THAT variable. All are read before
+/// `shared.yaml`. (`QUEUE_HOST` itself absent is ADR-1851 step 1: memory boots
+/// with no queue hop, `tests/exit_chain.rs`.)
+#[test]
+fn with_a_queue_host_each_unset_queue_variable_refuses_the_boot_by_name() {
+    for var in [
+        "QUEUE_PORT",
+        "QUEUE_TLS_ENABLED",
+        "QUEUE_REQUEST_TIMEOUT_SECONDS",
+    ] {
+        let mut vars = cleartext_env();
+        vars.retain(|(k, _)| *k != var);
+        let line = refusal_without_mounts(&vars);
+        assert!(
+            line.contains(var),
+            "{var}: the refusal must name the variable: {line}"
+        );
+    }
+    let mut vars = cleartext_env();
+    vars.retain(|(k, _)| *k != "QUEUE_HOST");
+    vars.push(("QUEUE_HOST", ""));
+    let line = refusal_without_mounts(&vars);
+    assert!(line.contains("QUEUE_HOST"), "empty QUEUE_HOST: {line}");
+}
+
+/// QUEUE QU7: a sealing-key path that is set but empty, or names a directory
+/// with no readable key, refuses the boot naming it. Unset, the boot goes on
+/// (ADR-1851 step 1: `sealKey.secretName` is not yet required).
+#[test]
+fn a_set_but_unusable_sealing_key_path_refuses_the_boot() {
+    let missing = std::env::temp_dir().join("yadgar-memory-no-such-seal-dir");
+    let missing = missing.display().to_string();
+    for value in ["", missing.as_str()] {
+        let mut vars = cleartext_env();
+        vars.push(("MEMORY_SEAL_KEY_DIR", value));
+        let line = refusal_without_mounts(&vars);
+        assert!(
+            line.contains("MEMORY_SEAL_KEY_DIR") || line.contains("sealKey.secretName"),
+            "{value:?}: {line}"
+        );
+    }
+}

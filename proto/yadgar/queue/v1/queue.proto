@@ -1,0 +1,217 @@
+// The notice channel (D39, D47). A write failure is addressed to a PROJECT, not
+// to the instance that caused it — instances are ephemeral, projects are not —
+// and is delivered by whichever instance of that project calls next.
+//
+// A Notice deliberately carries no Meta: it is queue bookkeeping, not a
+// user-facing entity. No visibility ladder, no soft delete, no CAS. Same
+// reasoning as audit/v1's events.
+syntax = "proto3";
+
+package yadgar.queue.v1;
+
+import "google/protobuf/timestamp.proto";
+import "yadgar/common/v1/common.proto";
+
+enum NoticeKind {
+  NOTICE_KIND_UNSPECIFIED = 0;
+  // A write was rejected. Addressed to (user_id, project_id) and outlives the
+  // instance, because any instance of that project can rectify it.
+  NOTICE_KIND_WRITE_FAILED = 1;
+  // Registration is needed: a path resolved to an ancestor rather than exactly
+  // (D52 as amended by D53). The instance cannot fix this itself.
+  NOTICE_KIND_PROJECT_UNREGISTERED = 2;
+  // Keyed on the instance and expiring with it — the condition has passed, and
+  // telling a different instance about it later is noise (D46). Never stored
+  // in queue-db: D46 keeps THROTTLED and BUDGET_EXCEEDED in Valkey.
+  NOTICE_KIND_THROTTLED = 3;
+  NOTICE_KIND_BUDGET_EXCEEDED = 4;
+}
+
+enum NoticeStage {
+  NOTICE_STAGE_UNSPECIFIED = 0;
+  // Within the soft window: waiting for the instance that caused it, which has
+  // the most context.
+  NOTICE_STAGE_ORIGIN = 1;
+  // Past the soft window: any instance of the same user in the same project may
+  // claim it. NOT deleted at the boundary — only who may claim it changes.
+  NOTICE_STAGE_PROJECT = 2;
+}
+
+message Notice {
+  string id = 1;
+  NoticeKind kind = 2;
+  NoticeStage stage = 3;
+
+  // The durable addressee.
+  string user_id = 4;
+  string project_id = 5;
+
+  // The instance that caused it — a delivery HINT, never the key (D47).
+  string origin_instance_id = 6;
+
+  // What was attempted and why it was rejected, in enough detail that a fresh
+  // instance can act without the dead session's context.
+  string summary = 7;
+  // URN of the record involved — under D41 a duplicate rejection names what it
+  // collided with, so the caller can look rather than guess.
+  string target_urn = 8;
+
+  google.protobuf.Timestamp created_at = 9;
+
+  // Similar failures collapse beyond a per-project cap, so a project producing
+  // failures faster than they are collected does not grow an unbounded set.
+  // 1 unless collapsed (D47).
+  uint32 collapsed_count = 10;
+
+  // The gRPC code name of the refusal (for example "FAILED_PRECONDITION"), or
+  // "GAVE_UP" when a job ran out of attempts. Empty on kinds that are not
+  // write failures.
+  string reason = 11;
+  // The sink's refusal text, capped at 1,024 bytes by queue-db.
+  string detail = 12;
+  // The idempotency key of the write that failed, so a fresh instance can
+  // retry it as the same write.
+  string idempotency_key = 13;
+  // What the failed write was. WRITE_TARGET_UNSPECIFIED when the notice is not
+  // about a queued write.
+  WriteTarget target = 14;
+}
+
+// Taking a notice is an atomic CLAIM, not a read. Several instances of one
+// project may call concurrently; an unclaimed read hands the same failure to
+// all of them and each rectifies it, producing duplicates from the mechanism
+// built to prevent duplicates (D47).
+message ClaimNoticesRequest {
+  yadgar.common.v1.Scope scope = 1;
+  int32 max = 2;
+}
+message ClaimNoticesResponse {
+  repeated Notice notices = 1;
+  // Claimed but not yet acked. Ack or they return to the pool.
+  string claim_token = 2;
+}
+
+message AckNoticesRequest {
+  yadgar.common.v1.Scope scope = 1;
+  string claim_token = 2;
+  repeated string notice_ids = 3;
+}
+message AckNoticesResponse {}
+
+// Internal: called by the parser when a write is rejected. Never by an agent.
+message PublishNoticeRequest {
+  yadgar.common.v1.Idempotency idempotency = 1;
+  Notice notice = 2;
+}
+message PublishNoticeResponse {
+  string id = 1;
+}
+
+// Which module applies a queued write, and how. A closed set: a new producer
+// adds a value here and serves queueapi.v1.WriteSinkService.
+enum WriteTarget {
+  WRITE_TARGET_UNSPECIFIED = 0;
+  WRITE_TARGET_MEMORY_CREATE = 1; // payload: memoryapi.v1.CreateMemoryRequest
+  WRITE_TARGET_WIKI_CREATE = 2; // payload: wikiapi.v1.CreateWikiPageRequest
+  // ADR-1723: enqueued by the record's owner after its own commit; applied by
+  // graph. queue refuses both until QU14.
+  WRITE_TARGET_GRAPH_INDEX = 3; // payload: graphapi.v1.IndexRecordRequest
+  WRITE_TARGET_GRAPH_FORGET = 4; // payload: graphapi.v1.ForgetRecordRequest
+}
+
+message WriteJob {
+  string id = 1; // yadgar:write-job:<uuidv7>
+  WriteTarget target = 2;
+  yadgar.common.v1.Scope scope = 3; // as attested at enqueue
+  yadgar.common.v1.Idempotency idempotency = 4;
+  bytes payload = 5; // opaque to queue; at most 4,194,304 bytes
+  uint32 attempts = 6; // including this claim
+  google.protobuf.Timestamp enqueued_at = 7;
+  // The producer's MAC (ADR-1703 QQ13). Opaque to queue and write; 1-64
+  // bytes; passed to the sink unchanged.
+  bytes seal = 8;
+}
+
+// queue-db deletes the job row when the job ends (applied, refused or given
+// up), and the row's unique key is the only claim of the key, so the claim
+// ends with the job. A replay (the same job id) is promised only while the
+// job is pending. After the job ends, the same key enqueues a new job with a
+// new job id, and the sink's own D9 claim decides whether the write applies
+// again: memory-db replays an identical create it already applied, so no
+// second memory is written (ADR-1722 BGQ11).
+message EnqueueWriteRequest {
+  yadgar.common.v1.Idempotency idempotency = 1;
+  yadgar.common.v1.Scope scope = 2;
+  WriteTarget target = 3;
+  bytes payload = 4;
+  bytes request_fingerprint = 5; // exactly 32 bytes (D9)
+  string summary = 6; // 1-512 bytes; what a notice says was attempted
+  bytes seal = 7; // 1-64 bytes; the producer's MAC (ADR-1703 QQ13)
+}
+message EnqueueWriteResponse {
+  string job_id = 1; // the stored id; the same id on a replay
+}
+
+message ClaimWritesRequest {
+  uint32 limit = 1; // 1..100
+  uint32 lease_seconds = 2; // 1..300
+  uint32 max_attempts = 3; // 1..50; a free row at or past it becomes GAVE_UP
+}
+message ClaimWritesResponse {
+  string claim_id = 1;
+  repeated WriteJob jobs = 2;
+  uint64 ready = 3;
+  uint64 oldest_ready_age_seconds = 4;
+}
+
+enum SettleKind {
+  SETTLE_KIND_UNSPECIFIED = 0;
+  SETTLE_KIND_APPLIED = 1;
+  SETTLE_KIND_REFUSED = 2;
+  SETTLE_KIND_RETRY = 3;
+  SETTLE_KIND_DEFERRED = 4;
+}
+message WriteOutcome {
+  string job_id = 1;
+  SettleKind kind = 2;
+  // REFUSED and RETRY: the gRPC code name, e.g. "FAILED_PRECONDITION".
+  string reason = 3;
+  string detail = 4; // capped at 1,024 bytes by queue-db
+  optional string target_urn = 5; // REFUSED only; the record collided with
+  uint32 retry_after_seconds = 6; // RETRY and DEFERRED: 1..3600
+}
+message SettleWritesRequest {
+  string claim_id = 1;
+  repeated WriteOutcome outcomes = 2; // 1..100
+  uint32 max_attempts = 3; // 1..50; a RETRY at or past it is GAVE_UP
+}
+message SettleWritesResponse {
+  uint32 settled = 1;
+  uint32 stale = 2; // held by another claim now; left alone
+  uint32 notices = 3; // inserted or collapsed
+}
+
+// Returns up to max pending notices of (scope.user_id, scope.project_id) that
+// are deliverable to scope.instance_id, and deletes them in the same
+// transaction: delivery is the acknowledgement, and a notice is delivered at
+// most once (ADR-1701 QQ4; amends D49). The install's instance_id is the
+// notice instance (ADR-1703 QQ10).
+message DeliverNoticesRequest {
+  yadgar.common.v1.Scope scope = 1;
+  uint32 max = 2; // 1..20
+}
+message DeliverNoticesResponse {
+  repeated Notice notices = 1;
+}
+
+service QueueDbService {
+  rpc ClaimNotices(ClaimNoticesRequest) returns (ClaimNoticesResponse);
+  rpc AckNotices(AckNoticesRequest) returns (AckNoticesResponse);
+  rpc PublishNotice(PublishNoticeRequest) returns (PublishNoticeResponse);
+  // The intake (ADR-1701 QQ1): commits one job. The call answers only after
+  // the job row is committed.
+  rpc EnqueueWrite(EnqueueWriteRequest) returns (EnqueueWriteResponse);
+  rpc ClaimWrites(ClaimWritesRequest) returns (ClaimWritesResponse);
+  rpc SettleWrites(SettleWritesRequest) returns (SettleWritesResponse);
+  rpc DeliverNotices(DeliverNoticesRequest) returns (DeliverNoticesResponse);
+}

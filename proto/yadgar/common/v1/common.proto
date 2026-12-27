@@ -728,6 +728,25 @@ enum Level {
   LEVEL_USER = 4;
 }
 
+// Where a content row came from (ADR-1614, ADR-1618). A content module stores
+// it on each row. A live request never sets it: a live create is always
+// ORIGIN_USER. USER is 1, so a test "origin <> 1" means "seeded". Every seeded
+// row has the owner yadgar:user:01938a6e-2c00-7000-8000-000000000001
+// (ADR-1623). Origin and Level are different enums: their numbers have no
+// relation, so never compare one with the other.
+enum Origin {
+  // Never persisted. A write that names it is refused at validation.
+  ORIGIN_UNSPECIFIED = 0;
+  // Written by the runtime API.
+  ORIGIN_USER = 1;
+  // From the yadgarhq/seeds corpus. A user can overlay it.
+  ORIGIN_STARTER = 2;
+  // From the organisation's Argo CD values. ORG or TEAM level.
+  ORIGIN_GOVERNED = 3;
+  // From files packaged in the chart. Final.
+  ORIGIN_SYSTEM = 4;
+}
+
 // THE CROSS-MODULE REASON-TOKEN LIST (ADR-1625, placed here by ADR-1786).
 //
 // A refusal listed here carries a message that starts with an upper-case
@@ -766,9 +785,8 @@ enum Level {
 //   AMBIGUOUS_LEVEL             FAILED_PRECONDITION: no SYSTEM or ORG row
 //                               holds the name, and two of the caller's teams
 //                               do (yadgar.agentpromptapi.v1; ADR-1625).
-//   SEEDED_READ_ONLY            FAILED_PRECONDITION: an edit or remove of a row
-//                               that the seeder writes (yadgar.agentpromptapi.v1;
-//                               ADR-1706).
+//   SEEDED_READ_ONLY            FAILED_PRECONDITION: a live write to a seeded row
+//                               (plans/the-seeds-module.md; ADR-1706).
 //   BLOCK_BUDGET                RESOURCE_EXHAUSTED: a block create, or an edit
 //                               that raises byte_cap, takes the owner over 10
 //                               live blocks or 16,384 bytes of byte_cap in one

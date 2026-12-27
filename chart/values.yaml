@@ -210,6 +210,49 @@ tag:
     clientCertSecretKey: tls.crt
     clientKeySecretKey: tls.key
 
+# THE queue HOP (queue QU7; plans/the-queue-module.md). `SubmitMemory`
+# enqueues each create through `queue` `EnqueueWrite`.
+#
+# `host` AND `port` HAVE NO DEFAULT, AND ARE NOT YET REQUIRED (ADR-1851 step
+# 1). memory is deployed, and the parent chart deploys no `queue` yet, so a
+# default would render a dial with no callee (the parent's dial-agreement
+# check refuses it). The whole `QUEUE_*` block renders only when `host` is
+# set: `queue` and 50052 in a deployment that runs queue. Unset, memory boots
+# with no queue hop and `SubmitMemory` answers UNAVAILABLE. A later release
+# makes both required, and the binary then refuses to boot without them.
+queue:
+  # A CEILING on each EnqueueWrite (ADR-1019), values 14, schema 14-59. Each
+  # call takes the lesser of this and what the gateway's own deadline left.
+  requestTimeoutSeconds: 14
+  # The TRANSPORT to queue, the same shape as `tag.tls`. `enabled` is NOT
+  # schema-required yet (ADR-1851 step 1: the parent chart sets it first, and
+  # a later release makes it required); unset renders `QUEUE_TLS_ENABLED=0`.
+  # `queue` admits `memory-caller` alone on EnqueueWrite (queue QU5), so a
+  # live deployment sets `enabled` and `clientCertSecret` (queue P7).
+  tls:
+    caSecret: queue-tls
+    caSecretKey: ca.crt
+    domain: ""
+    clientCertSecret: ""
+    clientCertSecretKey: tls.crt
+    clientKeySecretKey: tls.key
+
+# THE SEALING KEY (queue QU7; ADR-1703 QQ13; plans/the-queue-module.md, "The
+# seal"). `secretName` names a Secret mounted into THIS pod only, at
+# `/var/run/secrets/seal-key`, rendered as `MEMORY_SEAL_KEY_DIR`. It holds the
+# data key `current` and, after a rotation, `previous`; each is one line,
+# `<id>:<hex>`: a key id of 1 to 255 and a key of 32 to 64 bytes in
+# hexadecimal. The two ids differ. A replaced Secret ends the pod (the
+# ADR-0523 watch) and the next boot seals under the new current key; jobs
+# sealed under `previous` still verify.
+#
+# NO DEFAULT, AND NOT YET REQUIRED (ADR-1851 step 1). The parent chart sets it
+# and pins this release; a later release adds it to the schema's `required`
+# and makes the binary refuse to boot without it. Until it is set, memory
+# boots, and `SubmitMemory` and `ApplyQueuedWrite` answer UNAVAILABLE: nothing
+# is queued or applied without a seal.
+sealKey: {}
+
 # THE SECRET SCAN ON EVERY WRITE (M23; plans/the-secret-scan-crate.md). The
 # scan's own time budget, in whole milliseconds, rendered as
 # `MEMORY_SECRET_SCAN_DEADLINE_MS`. The binary has NO compiled-in default
@@ -455,5 +498,5 @@ topologySpread:
 # to render no policy.
 networkPolicy:
   enabled: true
-  clients: [gateway]
+  clients: [gateway, write]
   scrapeFrom: {}

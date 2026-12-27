@@ -85,6 +85,34 @@ fn sigterm_drains_and_exits_zero() {
     );
 }
 
+/// QUEUE QU7, ADR-1851 step 1: with no `QUEUE_*` and no sealing key (the
+/// chart's default render), memory boots, says the producer verbs are not
+/// configured, and still drains on SIGTERM with 0.
+#[test]
+fn with_no_queue_hop_and_no_sealing_key_memory_still_boots() {
+    let mut vars = cleartext_env();
+    vars.retain(|(k, _)| !k.starts_with("QUEUE_"));
+    let mut memory = Booted::start(&vars);
+    memory.wait_until_listening();
+    assert!(
+        memory
+            .seen()
+            .iter()
+            .any(|l| l.contains("no queue hop is configured")),
+        "the missing queue hop is logged"
+    );
+    assert!(
+        memory
+            .seen()
+            .iter()
+            .any(|l| l.contains("no sealing key is mounted")),
+        "the missing sealing key is logged"
+    );
+    memory.terminate();
+    let status = memory.wait_for_exit("after SIGTERM", DRAIN_BUDGET + MARGIN);
+    assert_eq!(status.code(), Some(0), "{}", describe(Some(status)));
+}
+
 /// Case (ii): a rewritten watched file ends the process with 0.
 ///
 /// `shared.yaml` is the one watched file a cleartext deployment has. The

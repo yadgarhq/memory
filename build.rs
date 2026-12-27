@@ -47,6 +47,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "proto/yadgar/common/v1/common.proto",
                 "proto/yadgar/memory/v1/memory.proto",
                 "proto/yadgar/memoryapi/v1/memoryapi.proto",
+                // queue QU7: a CLIENT of QueueService (EnqueueWrite) and a
+                // SERVER of WriteSinkService (ApplyQueuedWrite).
+                "proto/yadgar/queue/v1/queue.proto",
+                "proto/yadgar/queueapi/v1/queueapi.proto",
                 "proto/yadgar/recall/v1/recall.proto",
                 "proto/yadgar/tag/v1/tag.proto",
                 "proto/yadgar/tagapi/v1/tagapi.proto",

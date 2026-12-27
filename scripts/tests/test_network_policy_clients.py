@@ -1,7 +1,9 @@
 """THE CALLERS `memory`'s ingress policy admits by default, and NO egress.
 
-The gateway is `memory`'s only client (plans/the-memory-module.md, M5: "ingress
-only: `networkPolicy.clients` admits the gateway"). Module egress policies are
+The gateway is `memory`'s client for MemoryService (plans/the-memory-module.md,
+M5: "ingress only: `networkPolicy.clients` admits the gateway"), and `write`
+for WriteSinkService (queue QU7: "`networkPolicy.clients` holds `write` in
+addition to every client it holds at the base"). Module egress policies are
 declined, so the rendered policy carries no egress rule; `memory-db` and `tag`
 admit `memory` in their own `networkPolicy.clients` (P8).
 """
@@ -12,16 +14,16 @@ import yaml
 
 from test_render_checks import CHART, objects, render
 
-EXPECTED_CLIENTS = ["gateway"]
+EXPECTED_CLIENTS = ["gateway", "write"]
 
 
-def test_values_yaml_lists_the_gateway_alone():
+def test_values_yaml_lists_the_gateway_and_write():
     values = yaml.safe_load((CHART / "values.yaml").read_text())
     assert values["networkPolicy"]["clients"] == EXPECTED_CLIENTS
     assert values["networkPolicy"]["enabled"] is True
 
 
-def test_the_rendered_policy_admits_exactly_the_gateway_on_50052_and_has_no_egress():
+def test_the_rendered_policy_admits_exactly_the_gateway_and_write_on_50052_and_has_no_egress():
     # NO `--set`: the policy renders at the chart's defaults (yaadgaar 1181).
     result = render(CHART)
     assert result.returncode == 0, result.stderr

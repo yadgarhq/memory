@@ -21,7 +21,9 @@ use tonic::transport::Server;
 use yadgar_lifecycle::{drain_within, shutdown, Drain, DRAIN_BUDGET};
 use yadgar_memory::rotate::{self, Inputs, Schedule};
 use yadgar_memory::serve::{ClientAuth, ServerTls};
+use yadgar_memory::service::seal::{SealKeys, KEY_CHART_KEY, KEY_DIR_VARIABLE};
 use yadgar_memory::service::Memory;
+use yadgar_memory::upstream::{self, UpstreamTls, QUEUE, QUEUE_TIMEOUT};
 
 use crate::{env_required, refusal};
 
@@ -145,4 +147,109 @@ pub async fn serve_until_drained(
     }
 
     Ok(())
+}
+
+/// THE PRODUCER'S HOPS (queue QU7): the `queue` channel `SubmitMemory`
+/// enqueues through, and the sealing keys `SubmitMemory` and
+/// `ApplyQueuedWrite` use.
+///
+/// Read in `main`'s order: the values first, so the watch set can hold the
+/// queue's TLS files and the key files as they were read, then the dial.
+pub struct Producer {
+    /// The `queue` hop; `None` while `queue.host` is unset (ADR-1851 step 1).
+    queue: Option<QueueHop>,
+    pub keys: Option<SealKeys>,
+}
+
+/// The `queue` hop's values, read before the dial.
+struct QueueHop {
+    host: String,
+    port: u16,
+    tls: Option<UpstreamTls>,
+    ceiling: std::time::Duration,
+}
+
+impl Producer {
+    /// `QUEUE_HOST` is NOT required yet (ADR-1851 step 1): the chart renders
+    /// the `QUEUE_*` block only when `queue.host` is set, and the parent
+    /// deploys no `queue` before this release. Unset, memory boots with no
+    /// queue hop and `SubmitMemory` answers `UNAVAILABLE`. Set (empty is
+    /// refused), `QUEUE_PORT`, `QUEUE_TLS_*` and
+    /// `QUEUE_REQUEST_TIMEOUT_SECONDS` are required with no default
+    /// (ADR-0569).
+    ///
+    /// `MEMORY_SEAL_KEY_DIR` is NOT required yet (ADR-1851 step 1): the chart
+    /// renders it only when `sealKey.secretName` is set, and the parent chart
+    /// does not set it before this release. Unset, `memory` boots and both
+    /// producer verbs answer `UNAVAILABLE`. Set, the key files must read and
+    /// parse, or the boot is refused naming the file (D69: a permanent gap).
+    pub fn from_env() -> Result<Self, String> {
+        let queue = match std::env::var_os("QUEUE_HOST") {
+            None => {
+                tracing::warn!(
+                    chart_key = "queue.host",
+                    "no queue hop is configured: SubmitMemory answers UNAVAILABLE until it is \
+                     (ADR-1851 step 1)"
+                );
+                None
+            }
+            Some(_) => Some(QueueHop {
+                host: env_required("QUEUE_HOST")?,
+                port: crate::port("QUEUE_PORT")?,
+                tls: UpstreamTls::from_env(QUEUE).map_err(|e| e.to_string())?,
+                ceiling: QUEUE_TIMEOUT.from_env().map_err(|e| e.to_string())?,
+            }),
+        };
+        let keys = match std::env::var(KEY_DIR_VARIABLE) {
+            Ok(dir) if !dir.is_empty() => Some(SealKeys::read_dir(std::path::Path::new(&dir))?),
+            Ok(_) => {
+                return Err(format!(
+                    "{KEY_DIR_VARIABLE} is set but EMPTY. Unset it, or point it at the \
+                     directory `{KEY_CHART_KEY}` is mounted at."
+                ))
+            }
+            Err(_) => {
+                tracing::warn!(
+                    variable = KEY_DIR_VARIABLE,
+                    chart_key = KEY_CHART_KEY,
+                    "no sealing key is mounted: SubmitMemory and ApplyQueuedWrite answer \
+                     UNAVAILABLE until it is (ADR-1851 step 1)"
+                );
+                None
+            }
+        };
+        Ok(Self { queue, keys })
+    }
+
+    /// The queue hop's TLS material, for the watch set.
+    pub fn queue_tls(&self) -> Option<&UpstreamTls> {
+        self.queue.as_ref().and_then(|q| q.tls.as_ref())
+    }
+
+    /// `memory` with the `queue` hop dialled (lazily, ADR-0532) and the keys
+    /// attached.
+    pub async fn attach(self, memory: Memory) -> Result<Memory, String> {
+        let memory = match self.queue {
+            None => memory,
+            Some(hop) => {
+                let channel = upstream::connect(&hop.host, hop.port, hop.tls.as_ref(), hop.ceiling)
+                    .await
+                    .map_err(|e| refusal(&e))?;
+                tracing::info!(
+                    queue_tls = hop.tls.is_some(),
+                    queue_ceiling_secs = hop.ceiling.as_secs(),
+                    "connected to queue"
+                );
+                memory.with_queue(channel, hop.ceiling)
+            }
+        };
+        tracing::info!(
+            seal_key_id = self.keys.as_ref().map(SealKeys::current_id),
+            "the producer verbs are configured"
+        );
+        Ok(match self.keys {
+            Some(keys) => memory.with_seal_keys(keys),
+            None => memory,
+        })
+    }
 }

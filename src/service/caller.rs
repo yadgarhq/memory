@@ -67,15 +67,34 @@ pub const CALLER_REFUSED: &str = "yadgar_memory_caller_refused_total";
 /// The `caller` label value for a call that presented no common name.
 pub const NO_CALLER: &str = "none";
 
+/// The gateway's client leaf (ADR-0972): the one caller admitted on
+/// `SubmitMemory` (queue QU7). It attests the caller's `Scope`.
+pub const GATEWAY_CALLER: &str = "gateway-caller";
+
+/// The `write` module's client leaf (queue QU7, P7): the one caller admitted
+/// on `WriteSinkService.ApplyQueuedWrite`.
+pub const WRITE_CALLER: &str = "write-caller";
+
 /// Admit [`HEAT_CALLER`] on `rpc` and refuse everything else, `None`
-/// included.
+/// included (ADR-1834).
+fn admit(rpc: &'static str, caller: Option<&str>) -> Result<(), Status> {
+    admit_only(rpc, HEAT_CALLER, "the heat module only (ADR-1834)", caller)
+}
+
+/// Admit `expected` on `rpc` and refuse everything else, `None` included:
+/// fail closed (ADR-0972's shape).
 ///
 /// The name is compared EXACTLY: no prefix, no case folding, because
 /// `platform` issues it exactly. The refusal is counted on
 /// [`CALLER_REFUSED`] and logged with the verb, because the one reader who
 /// sees it is an operator chasing a misissued leaf.
-fn admit(rpc: &'static str, caller: Option<&str>) -> Result<(), Status> {
-    if caller == Some(HEAT_CALLER) {
+pub(super) fn admit_only(
+    rpc: &'static str,
+    expected: &'static str,
+    who: &'static str,
+    caller: Option<&str>,
+) -> Result<(), Status> {
+    if caller == Some(expected) {
         return Ok(());
     }
     let label = caller.unwrap_or(NO_CALLER);
@@ -83,11 +102,12 @@ fn admit(rpc: &'static str, caller: Option<&str>) -> Result<(), Status> {
     tracing::warn!(
         rpc,
         caller = label,
-        "refused a heat verb from a client certificate that is not the heat module's (ADR-1834)"
+        expected,
+        "refused a call from a client certificate this verb does not admit"
     );
     Err(Status::permission_denied(format!(
-        "{rpc} admits the heat module only (ADR-1834): the client certificate must \
-         name {HEAT_CALLER:?}, and this one names {}",
+        "{rpc} admits {who}: the client certificate must name {expected:?}, and this one \
+         names {}",
         caller.map_or_else(|| "no caller".to_string(), |c| format!("{c:?}"))
     )))
 }

@@ -1,0 +1,94 @@
+// The queue module's PUBLIC API (D4). The gateway, the producer modules and
+// the write module call QueueService; only queue calls
+// yadgar.queue.v1.QueueDbService. Each RPC admits one named caller:
+// EnqueueWrite the producer modules, ClaimWrites and SettleWrites the write
+// module, DeliverNotices the gateway. The logic tier adds caller checks only.
+//
+// Each request and response of QueueService carries the fields of the
+// yadgar.queue.v1 message of the same name, at the same numbers. They are
+// separate messages because buf STANDARD refuses one message in two RPCs.
+syntax = "proto3";
+
+package yadgar.queueapi.v1;
+
+import "yadgar/common/v1/common.proto";
+import "yadgar/queue/v1/queue.proto";
+
+// As yadgar.queue.v1.EnqueueWriteRequest.
+// queue-db deletes the job row when the job ends (applied, refused or given
+// up), and the row's unique key is the only claim of the key, so the claim
+// ends with the job. A replay (the same job id) is promised only while the
+// job is pending. After the job ends, the same key enqueues a new job with a
+// new job id, and the sink's own D9 claim decides whether the write applies
+// again: memory-db replays an identical create it already applied, so no
+// second memory is written (ADR-1722 BGQ11).
+message EnqueueWriteRequest {
+  yadgar.common.v1.Idempotency idempotency = 1;
+  yadgar.common.v1.Scope scope = 2;
+  yadgar.queue.v1.WriteTarget target = 3;
+  bytes payload = 4;
+  bytes request_fingerprint = 5; // exactly 32 bytes (D9)
+  string summary = 6; // 1-512 bytes; what a notice says was attempted
+  bytes seal = 7; // 1-64 bytes; the producer's MAC (ADR-1703 QQ13)
+}
+message EnqueueWriteResponse {
+  string job_id = 1; // the stored id; the same id on a replay
+}
+
+message ClaimWritesRequest {
+  uint32 limit = 1; // 1..100
+  uint32 lease_seconds = 2; // 1..300
+  uint32 max_attempts = 3; // 1..50; a free row at or past it becomes GAVE_UP
+}
+message ClaimWritesResponse {
+  string claim_id = 1;
+  repeated yadgar.queue.v1.WriteJob jobs = 2;
+  uint64 ready = 3;
+  uint64 oldest_ready_age_seconds = 4;
+}
+
+message SettleWritesRequest {
+  string claim_id = 1;
+  repeated yadgar.queue.v1.WriteOutcome outcomes = 2; // 1..100
+  uint32 max_attempts = 3; // 1..50; a RETRY at or past it is GAVE_UP
+}
+message SettleWritesResponse {
+  uint32 settled = 1;
+  uint32 stale = 2; // held by another claim now; left alone
+  uint32 notices = 3; // inserted or collapsed
+}
+
+// As yadgar.queue.v1.DeliverNoticesRequest: delivery is the acknowledgement.
+message DeliverNoticesRequest {
+  yadgar.common.v1.Scope scope = 1;
+  uint32 max = 2; // 1..20
+}
+message DeliverNoticesResponse {
+  repeated yadgar.queue.v1.Notice notices = 1;
+}
+
+service QueueService {
+  rpc EnqueueWrite(EnqueueWriteRequest) returns (EnqueueWriteResponse);
+  rpc ClaimWrites(ClaimWritesRequest) returns (ClaimWritesResponse);
+  rpc SettleWrites(SettleWritesRequest) returns (SettleWritesResponse);
+  rpc DeliverNotices(DeliverNoticesRequest) returns (DeliverNoticesResponse);
+}
+
+// Served by every module that produces queued writes; called by write only.
+// The status IS the outcome: write classifies by gRPC code. A payload that
+// does not decode is INVALID_ARGUMENT. A refusal that collided with a record
+// names it in the trailer `yadgar-target-urn`, which write copies to
+// WriteOutcome.target_urn.
+message ApplyQueuedWriteRequest {
+  yadgar.common.v1.Idempotency idempotency = 1;
+  yadgar.common.v1.Scope scope = 2;
+  string job_id = 3;
+  yadgar.queue.v1.WriteTarget target = 4;
+  bytes payload = 5;
+  bytes seal = 6; // the job's seal; the sink verifies it (ADR-1703 QQ13)
+}
+message ApplyQueuedWriteResponse {}
+
+service WriteSinkService {
+  rpc ApplyQueuedWrite(ApplyQueuedWriteRequest) returns (ApplyQueuedWriteResponse);
+}

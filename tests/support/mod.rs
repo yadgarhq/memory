@@ -33,6 +33,7 @@
 /// The fake `memory-db` and the rig that wires the real handlers to it and
 /// to the D51 `TagStub`.
 pub mod fake_db;
+pub mod fake_queue;
 /// A scripted `TagService`: delays, chosen answers, recorded deadlines.
 pub mod fake_tag;
 /// A test authority, client leaves and the real routes on a TLS listener,
@@ -99,6 +100,10 @@ pub fn cleartext_env() -> Vec<(&'static str, &'static str)> {
         // M23: the secret scan's own deadline, required with no compiled-in
         // default, at the `secretScan.deadlineMs` `chart/values.yaml` ships.
         ("MEMORY_SECRET_SCAN_DEADLINE_MS", "1000"),
+        ("QUEUE_HOST", "127.0.0.1"),
+        ("QUEUE_PORT", "50054"),
+        ("QUEUE_TLS_ENABLED", "0"),
+        ("QUEUE_REQUEST_TIMEOUT_SECONDS", "14"),
         // THE LISTENER'S PROTOCOL LIMITS (ADR-1006): required, no compiled-in
         // default, at the `server.limits` defaults `chart/values.yaml` ships.
         // Without them every case here would be a refused boot.

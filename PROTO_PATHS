@@ -7,11 +7,17 @@
 # TagService, so it needs both service definitions, not only the messages the
 # API references.
 #
+# yadgar/queue/v1 and yadgar/queueapi/v1 (queue QU7): this service is a CLIENT
+# of QueueService (EnqueueWrite, for SubmitMemory) and SERVES WriteSinkService
+# (ApplyQueuedWrite, for write).
+#
 # yadgar/recall/v1 (M12): this service SERVES RetrievalProviderService, so
 # recall can fan out to it.
 yadgar/common/v1
 yadgar/memory/v1
 yadgar/memoryapi/v1
+yadgar/queue/v1
+yadgar/queueapi/v1
 yadgar/recall/v1
 yadgar/tag/v1
 yadgar/tagapi/v1
