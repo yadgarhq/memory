@@ -211,14 +211,16 @@ tag:
     clientKeySecretKey: tls.key
 
 # THE queue HOP (queue QU7; plans/the-queue-module.md). `SubmitMemory`
-# enqueues each create through `queue` `EnqueueWrite`. `host`, `port` and
-# `requestTimeoutSeconds` render `QUEUE_HOST`, `QUEUE_PORT` and
-# `QUEUE_REQUEST_TIMEOUT_SECONDS`, which the binary requires with no
-# compiled-in default (ADR-0569); these explicit defaults are the only place
-# the values live. `queue` serves on 50052 like every logic tier.
+# enqueues each create through `queue` `EnqueueWrite`.
+#
+# `host` AND `port` HAVE NO DEFAULT, AND ARE NOT YET REQUIRED (ADR-1851 step
+# 1). memory is deployed, and the parent chart deploys no `queue` yet, so a
+# default would render a dial with no callee (the parent's dial-agreement
+# check refuses it). The whole `QUEUE_*` block renders only when `host` is
+# set: `queue` and 50052 in a deployment that runs queue. Unset, memory boots
+# with no queue hop and `SubmitMemory` answers UNAVAILABLE. A later release
+# makes both required, and the binary then refuses to boot without them.
 queue:
-  host: queue
-  port: 50052
   # A CEILING on each EnqueueWrite (ADR-1019), values 14, schema 14-59. Each
   # call takes the lesser of this and what the gateway's own deadline left.
   requestTimeoutSeconds: 14

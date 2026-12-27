@@ -216,14 +216,17 @@ spec:
             # `values.schema.json`; default 1000.
             - name: MEMORY_SECRET_SCAN_DEADLINE_MS
               value: {{ .Values.secretScan.deadlineMs | int64 | quote }}
+            {{- if and (kindIs "map" .Values.queue) .Values.queue.host }}
             # THE queue HOP (queue QU7): SubmitMemory's EnqueueWrite. Rendered
-            # unconditionally; the binary refuses an absent one (ADR-0569).
+            # only when `queue.host` is set (ADR-1851 step 1); once QUEUE_HOST
+            # is set the binary requires every other QUEUE_* (ADR-0569).
             - name: QUEUE_HOST
               value: {{ .Values.queue.host | quote }}
             - name: QUEUE_PORT
               value: {{ .Values.queue.port | int64 | quote }}
             - name: QUEUE_REQUEST_TIMEOUT_SECONDS
               value: {{ .Values.queue.requestTimeoutSeconds | quote }}
+            {{- end }}
             {{- if and (kindIs "map" .Values.sealKey) .Values.sealKey.secretName }}
             # THE SEALING KEY (ADR-1703 QQ13). Rendered only when
             # `sealKey.secretName` is set (ADR-1851 step 1); unset, memory
@@ -330,16 +333,18 @@ spec:
             - name: TAG_TLS_DOMAIN
               value: {{ .Values.tag.tls.domain | quote }}
             {{- end }}
-            # THE HOP TO queue (queue QU7), rendered exactly as TAG_TLS_*.
-            # QUEUE_TLS_ENABLED is unconditional; `queue.tls.enabled` unset
-            # renders "0" until a later release makes it required (ADR-1851).
+            {{- if and (kindIs "map" .Values.queue) .Values.queue.host }}
+            # THE HOP TO queue (queue QU7), rendered as TAG_TLS_*, and only
+            # with QUEUE_HOST. `queue.tls.enabled` unset renders "0" until a
+            # later release makes it required (ADR-1851).
             - name: QUEUE_TLS_ENABLED
-              value: {{ ternary "1" "0" (not (not (and (kindIs "map" .Values.queue) (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled))) | quote }}
-            {{- if (and (kindIs "map" .Values.queue) (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled) }}
+              value: {{ ternary "1" "0" (not (not (and (kindIs "map" .Values.queue) .Values.queue.host (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled))) | quote }}
+            {{- end }}
+            {{- if (and (kindIs "map" .Values.queue) .Values.queue.host (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled) }}
             - name: QUEUE_TLS_CA_FILE
               value: /var/run/config/queue-ca/ca.pem
             {{- end }}
-            {{- if and (and (kindIs "map" .Values.queue) (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled) .Values.queue.tls.clientCertSecret }}
+            {{- if and (and (kindIs "map" .Values.queue) .Values.queue.host (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled) .Values.queue.tls.clientCertSecret }}
             - name: QUEUE_TLS_CLIENT_CERT_FILE
               value: /var/run/secrets/queue-client-cert/client.crt
             - name: QUEUE_TLS_CLIENT_KEY_FILE
@@ -600,12 +605,12 @@ spec:
               mountPath: /var/run/secrets/tag-client-cert
               readOnly: true
             {{- end }}
-            {{- if (and (kindIs "map" .Values.queue) (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled) }}
+            {{- if (and (kindIs "map" .Values.queue) .Values.queue.host (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled) }}
             - name: queue-ca
               mountPath: /var/run/config/queue-ca
               readOnly: true
             {{- end }}
-            {{- if and (and (kindIs "map" .Values.queue) (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled) .Values.queue.tls.clientCertSecret }}
+            {{- if and (and (kindIs "map" .Values.queue) .Values.queue.host (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled) .Values.queue.tls.clientCertSecret }}
             - name: queue-client-cert
               mountPath: /var/run/secrets/queue-client-cert
               readOnly: true
@@ -711,7 +716,7 @@ spec:
               - key: {{ required "tag.tls.clientKeySecretKey names the key inside tag.tls.clientCertSecret that holds the client private key and must be set whenever tag.tls.clientCertSecret is; see the chart's values.yaml" .Values.tag.tls.clientKeySecretKey | quote }}
                 path: client.key
         {{- end }}
-        {{- if (and (kindIs "map" .Values.queue) (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled) }}
+        {{- if (and (kindIs "map" .Values.queue) .Values.queue.host (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled) }}
         # The same shape as `tag-ca` above (queue QU7).
         - name: queue-ca
           secret:
@@ -721,7 +726,7 @@ spec:
               - key: {{ required "queue.tls.caSecretKey names the key inside queue.tls.caSecret that holds the CA bundle and must be set whenever queue.tls.enabled is; see the chart's values.yaml" .Values.queue.tls.caSecretKey | quote }}
                 path: ca.pem
         {{- end }}
-        {{- if and (and (kindIs "map" .Values.queue) (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled) .Values.queue.tls.clientCertSecret }}
+        {{- if and (and (kindIs "map" .Values.queue) .Values.queue.host (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled) .Values.queue.tls.clientCertSecret }}
         # The same shape as `tag-client-cert` above (queue QU7).
         - name: queue-client-cert
           secret:

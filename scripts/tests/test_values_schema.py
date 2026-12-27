@@ -115,7 +115,7 @@ BOOLEAN_SWITCHES = ("tls.enabled", "memoryDb.tls.enabled", "tag.tls.enabled", "q
 # QUEUE QU7, ADR-1851 STEP 1: keys with no default that are NOT yet required.
 # The parent chart sets them first; a later release moves them into
 # REQUIRED_NO_DEFAULT. Declared in the schema, absent from `values.yaml`.
-PENDING_REQUIRED = ("queue.tls.enabled", "sealKey.secretName")
+PENDING_REQUIRED = ("queue.host", "queue.port", "queue.tls.enabled", "sealKey.secretName")
 
 # THE TYPED, BOUNDED, REQUIRED LEAVES THAT DO SHIP A DEFAULT. Each is
 # `type: integer` with a `minimum` and `maximum`, and its parent lists it under
@@ -1031,6 +1031,20 @@ def test_the_seal_key_and_queue_tls_switch_are_declared_but_not_yet_required():
     values = yaml.safe_load((CHART / "values.yaml").read_text())
     assert values["sealKey"] == {}, "no default sealing Secret"
     assert "enabled" not in values["queue"]["tls"]
+    assert "host" not in values["queue"] and "port" not in values["queue"]
+    assert schema["queue"]["required"] == ["requestTimeoutSeconds"]
+
+
+def test_the_queue_hop_renders_only_with_a_host():
+    """ADR-1851 step 1: the parent deploys no `queue` yet, so the default
+    render carries no QUEUE_* dial; `queue.host` renders the whole block."""
+    bare = render()
+    assert bare.returncode == 0, bare.stderr
+    assert "QUEUE_" not in bare.stdout
+    named = render("--set", "queue.host=queue", "--set", "queue.port=50052")
+    assert named.returncode == 0, named.stderr
+    for var in ("QUEUE_HOST", "QUEUE_PORT", "QUEUE_REQUEST_TIMEOUT_SECONDS", "QUEUE_TLS_ENABLED"):
+        assert f"name: {var}" in named.stdout, var
 
 
 def test_the_seal_key_renders_its_mount_only_when_named(tmp_path):

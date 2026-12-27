@@ -387,3 +387,22 @@ fn submit_and_create_requests_round_trip_byte_for_byte() {
     assert_eq!(back.encode_to_vec(), bytes);
     assert_eq!(back, submit);
 }
+
+/// With sealing keys but no queue hop (`queue.host` unset, ADR-1851 step 1),
+/// SubmitMemory answers UNAVAILABLE after its checks.
+#[tokio::test]
+async fn with_no_queue_hop_submit_is_unavailable() {
+    use support::fake_db::{memory_over, FakeDb};
+    use yadgar_memory::service::seal::SealKeys;
+    let db = FakeDb::default();
+    let stub = yadgar_tag_contract::Stub::start().await.unwrap();
+    let keys = SealKeys::from_parts((1, support::fake_queue::minted_key()), None).unwrap();
+    let memory = memory_over(&db, &stub.endpoint())
+        .await
+        .with_seal_keys(keys);
+    let refused = submit(&memory, GW, request("k1", "body", &[]))
+        .await
+        .expect_err("refused");
+    assert_eq!(refused.code(), Code::Unavailable, "{refused:?}");
+    assert_eq!(db.calls(), 0);
+}

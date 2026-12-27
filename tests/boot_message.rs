@@ -296,12 +296,13 @@ fn a_missing_or_bad_secret_scan_deadline_refuses_the_boot() {
     }
 }
 
-/// QUEUE QU7: with any one of the queue hop's variables unset, `memory`
-/// refuses to boot naming THAT variable. All are read before `shared.yaml`.
+/// QUEUE QU7: with `QUEUE_HOST` set, any one of the queue hop's other
+/// variables unset refuses the boot naming THAT variable. All are read before
+/// `shared.yaml`. (`QUEUE_HOST` itself absent is ADR-1851 step 1: memory boots
+/// with no queue hop, `tests/exit_chain.rs`.)
 #[test]
-fn each_unset_queue_variable_refuses_the_boot_by_name() {
+fn with_a_queue_host_each_unset_queue_variable_refuses_the_boot_by_name() {
     for var in [
-        "QUEUE_HOST",
         "QUEUE_PORT",
         "QUEUE_TLS_ENABLED",
         "QUEUE_REQUEST_TIMEOUT_SECONDS",
@@ -314,6 +315,11 @@ fn each_unset_queue_variable_refuses_the_boot_by_name() {
             "{var}: the refusal must name the variable: {line}"
         );
     }
+    let mut vars = cleartext_env();
+    vars.retain(|(k, _)| *k != "QUEUE_HOST");
+    vars.push(("QUEUE_HOST", ""));
+    let line = refusal_without_mounts(&vars);
+    assert!(line.contains("QUEUE_HOST"), "empty QUEUE_HOST: {line}");
 }
 
 /// QUEUE QU7: a sealing-key path that is set but empty, or names a directory

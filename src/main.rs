@@ -238,7 +238,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         tls.as_ref(),
         db_tls.as_ref(),
         tag_tls.as_ref(),
-        producer.tls.as_ref(),
+        producer.queue_tls(),
         producer.keys.as_ref(),
         &config,
     );
