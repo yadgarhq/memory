@@ -27,7 +27,8 @@
 //!   the `CreateMemory` path for `write`. Each admits one client leaf
 //!   (`caller`);
 //! - the `write-caller` refusal (yaadgaar #1289): every other `MemoryService`
-//!   verb refuses `write`'s client leaf before any other check (`caller`).
+//!   verb, and `RetrievalProviderService.Search` (`crate::provider`), refuse
+//!   `write`'s client leaf before any upstream call (`caller`).
 //!
 //! Every other answer, and every refusal `memory-db` or `tag` makes, reaches
 //! the caller UNCHANGED, code and message (`forwarded`).
@@ -63,6 +64,7 @@ use crate::scan::{Fields, SecretScan};
 /// The caller gate on `AdjustHeat` and `ListHeatTargets` (ADR-1834) and the
 /// two verbs behind it, and the `write-caller` refusal (yaadgaar #1289).
 mod caller;
+pub(crate) use caller::refuse;
 pub use caller::{CALLER_REFUSED, GATEWAY_CALLER, HEAT_CALLER, NO_CALLER, WRITE_CALLER};
 
 /// The seal on a queued job (queue QU7, ADR-1703 QQ13).

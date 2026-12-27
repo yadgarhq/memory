@@ -33,14 +33,15 @@
 //! **THE OTHER VERBS REFUSE `write`'S LEAF, AND ADMIT EVERY OTHER CALLER**
 //! (yaadgaar #1289; option (a), taken under ADR-1804). `write` must reach
 //! this port for `ApplyQueuedWrite`, and `service::routes` serves
-//! `MemoryService` on the same port. So without this refusal a `write` pod
-//! could call `CreateMemory`, `EditMemory` or `RemoveMemory` with any
-//! `Scope`, and the seal would never run. The read verbs refuse it too,
+//! `MemoryService` and `RetrievalProviderService` on the same port. So
+//! without this refusal a `write` pod could call `CreateMemory`,
+//! `EditMemory` or `RemoveMemory` with any `Scope`, and the seal would never
+//! run. The read verbs and `Search` (`crate::provider`) refuse it too,
 //! because they would leak any owner's memories. [`refuse`] runs first in
-//! each of those handlers, before any other check and before any upstream
-//! call. A call with no name, or with any other name, passes as before: an
-//! install with `clientAuth` off carries no name, so it needs no staged
-//! rollout. `SubmitMemory`, `AdjustHeat` and `ListHeatTargets` admit one
+//! each of those handlers, before any upstream call and before any state
+//! change. A call with no name, or with any other name, passes as before: an
+//! install with `clientAuth` off, or a caller that presents no certificate
+//! under `optional`, carries no name, so it needs no staged rollout. `SubmitMemory`, `AdjustHeat` and `ListHeatTargets` admit one
 //! other name only, so they refuse `write`'s leaf already.
 //!
 //! **`Call::start` IS THE FIRST STATEMENT OF EACH SEAM**, so no path through
@@ -132,7 +133,7 @@ pub(super) fn admit_only(
 ///
 /// The name is compared EXACTLY, as in [`admit_only`]. The refusal is counted
 /// on [`CALLER_REFUSED`] and logged with the verb.
-pub(super) fn refuse(
+pub(crate) fn refuse(
     rpc: &'static str,
     refused: &'static str,
     caller: Option<&str>,

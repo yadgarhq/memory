@@ -12,6 +12,10 @@
 //! gate placed after an upstream call would let that call reach the fake
 //! memory-db or the tag stub, and the `no upstream call` assertion fails.
 //!
+//! `service::routes` also serves `RetrievalProviderService` on the port, so
+//! `Search` refuses `write-caller` too: otherwise a `write` pod could search
+//! any owner's memories with a forged `Scope`.
+//!
 //! `SubmitMemory` (gateway only, QU7), `AdjustHeat` and `ListHeatTargets`
 //! (heat only, ADR-1834) already refused `write-caller`; their cases are here
 //! so that every non-sink verb is proved in one place.
@@ -29,6 +33,8 @@ use tonic::Code;
 use yadgar_memory::pb::yadgar::common::v1 as common;
 use yadgar_memory::pb::yadgar::memoryapi::v1 as api;
 use yadgar_memory::pb::yadgar::memoryapi::v1::memory_service_client::MemoryServiceClient;
+use yadgar_memory::pb::yadgar::recall::v1 as recall;
+use yadgar_memory::pb::yadgar::recall::v1::retrieval_provider_service_client::RetrievalProviderServiceClient;
 use yadgar_memory::service::{GATEWAY_CALLER, WRITE_CALLER};
 
 fn key() -> Option<common::Idempotency> {
@@ -64,20 +70,25 @@ fn read(id: &str) -> api::ReadMemoryRequest {
 /// A client of the routes on `port`, presenting `leaf` (none: no
 /// certificate).
 async fn client(port: u16, p: &Pki, leaf: Option<&Leaf>) -> MemoryServiceClient<Channel> {
+    MemoryServiceClient::new(channel(port, p, leaf).await)
+}
+
+/// A TLS channel to the routes on `port`, presenting `leaf` (none: no
+/// certificate).
+async fn channel(port: u16, p: &Pki, leaf: Option<&Leaf>) -> Channel {
     let mut tls = ClientTlsConfig::new()
         .ca_certificate(Certificate::from_pem(&p.ca_pem))
         .domain_name(SERVED_NAME);
     if let Some(leaf) = leaf {
         tls = tls.identity(Identity::from_pem(&leaf.cert_pem, &leaf.key_pem));
     }
-    let channel = Endpoint::from_shared(format!("https://127.0.0.1:{port}"))
+    Endpoint::from_shared(format!("https://127.0.0.1:{port}"))
         .unwrap()
         .tls_config(tls)
         .unwrap()
         .connect()
         .await
-        .expect("a TLS connection");
-    MemoryServiceClient::new(channel)
+        .expect("a TLS connection")
 }
 
 /// A rig with one seeded row, its routes on a `required` listener, and a
@@ -228,6 +239,26 @@ async fn write_caller_is_refused_on_list_heat_targets() {
         })
         .await;
     assert_refused(&r, "ListHeatTargets", answer);
+}
+
+/// `RetrievalProviderService.Search` is served on the same port: write-caller
+/// is refused there, with no memory-db call.
+#[tokio::test]
+async fn write_caller_is_refused_on_search() {
+    let r = rig().await;
+    let p = pki();
+    let (port, _pems) = serve_tls(r.memory.clone(), &p, "required").await;
+    let mut c =
+        RetrievalProviderServiceClient::new(channel(port, &p, Some(&p.leaf(WRITE_CALLER))).await);
+    let answer = c
+        .search(recall::SearchRequest {
+            scope: scope(),
+            query_text: "runbook".into(),
+            limit: 10,
+            ..Default::default()
+        })
+        .await;
+    assert_refused(&r, "Search", answer);
 }
 
 // ---------------------------------------------------------------------------
