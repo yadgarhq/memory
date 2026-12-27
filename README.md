@@ -89,7 +89,7 @@ renders each one.
 | `TAG_HOST`, `TAG_PORT`              | `tag.host`, `tag.port`           |                                      |
 | `TAG_REQUEST_TIMEOUT_SECONDS`       | `tag.requestTimeoutSeconds`      | chart 15..=59 (ADR-1006), default 15 |
 | `TAG_TLS_*`                         | `tag.tls.*`                      | `ENABLED` is exactly `1` or `0`      |
-| `QUEUE_HOST`, `QUEUE_PORT`          | `queue.host`, `queue.port`       | default `queue`, 50052               |
+| `QUEUE_HOST`, `QUEUE_PORT`          | `queue.host`, `queue.port`       | not yet required (ADR-1851)          |
 | `QUEUE_REQUEST_TIMEOUT_SECONDS`     | `queue.requestTimeoutSeconds`    | 14..=59, default 14                  |
 | `QUEUE_TLS_*`                       | `queue.tls.*`                    | `ENABLED` is exactly `1` or `0`      |
 | `MEMORY_SEAL_KEY_DIR`               | `sealKey.secretName`             | not yet required (ADR-1851)          |
