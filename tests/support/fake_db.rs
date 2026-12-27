@@ -69,6 +69,12 @@ struct State {
     heat_targets: db::ListHeatTargetsResponse,
     /// When set, `ListHeatTargets` records the request and then never answers.
     hold_heat_targets: bool,
+    /// When set, `CreateMemory` keeps D9's claim as memory-db does (queue
+    /// QU7): the same key with the same memory replays the first answer, and
+    /// with a different memory is `INVALID_ARGUMENT`.
+    d9: bool,
+    /// The claims D9 keeps: key -> the memory as sent, and the answer.
+    claims: HashMap<String, (db::Memory, Meta)>,
     next: u64,
 }
 
@@ -130,6 +136,16 @@ impl FakeDb {
     }
 
     /// Forget every `fail` so far.
+    /// Keep D9's claim on `CreateMemory`, as memory-db does.
+    pub fn keep_d9(&self) {
+        self.state().d9 = true;
+    }
+
+    /// How many rows the fake holds.
+    pub fn rows(&self) -> usize {
+        self.state().rows.len()
+    }
+
     pub fn clear_faults(&self) {
         self.state().faults.clear();
     }
@@ -324,6 +340,24 @@ impl MemoryDbService for FakeDb {
         )?;
         let req = request.into_inner();
         let mut state = self.state();
+        let key = req
+            .idempotency
+            .as_ref()
+            .map(|i| i.key.clone())
+            .unwrap_or_default();
+        let sent = req.memory.clone().unwrap_or_default();
+        if state.d9 && !key.is_empty() {
+            if let Some((first, meta)) = state.claims.get(&key) {
+                if *first == sent {
+                    return Ok(Response::new(db::CreateMemoryResponse {
+                        meta: Some(meta.clone()),
+                    }));
+                }
+                return Err(Status::invalid_argument(
+                    "the idempotency key was used before with a different payload (D9)",
+                ));
+            }
+        }
         state.next += 1;
         let mut memory = req.memory.unwrap_or_default();
         let mut meta = memory.meta.take().unwrap_or_default();
@@ -331,6 +365,9 @@ impl MemoryDbService for FakeDb {
         meta.version = 1;
         memory.meta = Some(meta.clone());
         state.rows.insert(meta.id.clone(), memory);
+        if state.d9 && !key.is_empty() {
+            state.claims.insert(key, (sent, meta.clone()));
+        }
         Ok(Response::new(db::CreateMemoryResponse { meta: Some(meta) }))
     }
 
@@ -503,7 +540,10 @@ pub async fn serve(db: FakeDb) -> SocketAddr {
     let (listener, addr) = loopback().await;
     tokio::spawn(async move {
         let _ = Server::builder()
-            .add_service(MemoryDbServiceServer::new(db))
+            // Above tonic's 4 MiB default, so a queued job at the payload
+            // bound reaches the fake whole (#1256). memory-db's own limit is
+            // a follow-up, not this fake's.
+            .add_service(MemoryDbServiceServer::new(db).max_decoding_message_size(8 * 1024 * 1024))
             .serve_with_incoming(TcpListenerStream::new(listener))
             .await;
     });

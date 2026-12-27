@@ -1,4 +1,4 @@
-//! The eight `MemoryService` handlers. Split out of `service.rs` along the seam
+//! The nine `MemoryService` handlers. Split out of `service.rs` along the seam
 //! its `mod handlers;` documents: the trait implementation is here, and
 //! everything it calls stayed there, in `tags`, or in `caller` (`AdjustHeat`, `ListHeatTargets`).
 //!
@@ -35,48 +35,18 @@ impl MemoryService for Memory {
             Kind::Write,
             tel_scope(req.scope.as_ref()),
         );
-        observed(call, one, async move {
-            let key = write_key(req.idempotency.as_ref())?.to_string();
-            check_anchor_reason(req.anchor_reason.as_ref())?;
-            // M23: the scan before any upstream call, ResolveTags included.
-            let every = |_: &str| true;
-            let fields = scanned_fields(&req.content, req.anchor_reason.as_ref(), &req.tags, every);
-            self.scan.check(deadline, fields).await?;
-            let resolved = self
-                .resolve(deadline, req.scope.clone(), &key, req.tags)
-                .await?;
-            // Only the two Meta fields the caller may state (ADR-1621);
-            // memory-db assigns every other one.
-            let sent = db::CreateMemoryRequest {
-                idempotency: req.idempotency,
-                scope: req.scope,
-                memory: Some(db::Memory {
-                    meta: Some(Meta {
-                        visibility: req.visibility,
-                        team_id: req.team_id,
-                        ..Default::default()
-                    }),
-                    content: req.content,
-                    tags: resolved.ids,
-                    source_path: req.source_path,
-                    provenance_agent: req.provenance_agent,
-                    is_anchor: req.is_anchor,
-                    valid_until: req.valid_until,
-                    anchor_reason: req.anchor_reason,
-                    ..Default::default()
-                }),
-            };
-            let answer = self
-                .db(deadline, "CreateMemory", sent, |mut c, r| async move {
-                    c.create_memory(r).await
-                })
-                .await?;
-            Ok(api::CreateMemoryResponse {
-                meta: answer.meta,
-                tags: resolved.tags,
-            })
-        })
-        .await
+        observed(call, one, self.create(deadline, req)).await
+    }
+
+    /// Queues a create (queue QU7). The peer's verified common name is read
+    /// here, before the request is consumed, and the gate in `caller`
+    /// decides.
+    async fn submit_memory(
+        &self,
+        request: Request<api::SubmitMemoryRequest>,
+    ) -> Result<Response<api::SubmitMemoryResponse>, Status> {
+        self.submit_memory_as(caller_common_name(&request).as_deref(), request)
+            .await
     }
 
     async fn read_memory(
@@ -303,5 +273,57 @@ impl MemoryService for Memory {
     ) -> Result<Response<api::ListHeatTargetsResponse>, Status> {
         self.list_heat_targets_as(caller_common_name(&request).as_deref(), request)
             .await
+    }
+}
+
+impl Memory {
+    /// The `CreateMemory` path (M5, M23): the logic tier's refusals, the
+    /// secret scan, `ResolveTags`, then memory-db. `CreateMemory` runs it for
+    /// the gateway and `ApplyQueuedWrite` for `write`, with the job's `Scope`
+    /// and key (queue QU7), so the two cannot drift.
+    pub(super) async fn create(
+        &self,
+        deadline: Deadline,
+        req: api::CreateMemoryRequest,
+    ) -> Result<api::CreateMemoryResponse, Status> {
+        let key = write_key(req.idempotency.as_ref())?.to_string();
+        check_anchor_reason(req.anchor_reason.as_ref())?;
+        // M23: the scan before any upstream call, ResolveTags included.
+        let every = |_: &str| true;
+        let fields = scanned_fields(&req.content, req.anchor_reason.as_ref(), &req.tags, every);
+        self.scan.check(deadline, fields).await?;
+        let resolved = self
+            .resolve(deadline, req.scope.clone(), &key, req.tags)
+            .await?;
+        // Only the two Meta fields the caller may state (ADR-1621);
+        // memory-db assigns every other one.
+        let sent = db::CreateMemoryRequest {
+            idempotency: req.idempotency,
+            scope: req.scope,
+            memory: Some(db::Memory {
+                meta: Some(Meta {
+                    visibility: req.visibility,
+                    team_id: req.team_id,
+                    ..Default::default()
+                }),
+                content: req.content,
+                tags: resolved.ids,
+                source_path: req.source_path,
+                provenance_agent: req.provenance_agent,
+                is_anchor: req.is_anchor,
+                valid_until: req.valid_until,
+                anchor_reason: req.anchor_reason,
+                ..Default::default()
+            }),
+        };
+        let answer = self
+            .db(deadline, "CreateMemory", sent, |mut c, r| async move {
+                c.create_memory(r).await
+            })
+            .await?;
+        Ok(api::CreateMemoryResponse {
+            meta: answer.meta,
+            tags: resolved.tags,
+        })
     }
 }

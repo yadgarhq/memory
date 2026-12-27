@@ -20,7 +20,12 @@
 //!
 //! - the caller gate on `AdjustHeat` and `ListHeatTargets` (`caller`,
 //!   ADR-1834, M27): only the client leaf named `heat-caller` is admitted, and
-//!   every other caller gets `PERMISSION_DENIED` before any other check.
+//!   every other caller gets `PERMISSION_DENIED` before any other check;
+//! - the queued create (queue QU7, ADR-1701 QQ3): `SubmitMemory` (`submit`)
+//!   checks, scans, seals and enqueues a job through `queue`, and
+//!   `WriteSinkService.ApplyQueuedWrite` (`sink`) verifies the seal and runs
+//!   the `CreateMemory` path for `write`. Each admits one client leaf
+//!   (`caller`).
 //!
 //! Every other answer, and every refusal `memory-db` or `tag` makes, reaches
 //! the caller UNCHANGED, code and message (`forwarded`).
@@ -47,6 +52,8 @@ use yadgar_telemetry::observe::{Call, Outcome};
 use crate::pb::yadgar::common::v1::{Idempotency, Scope};
 use crate::pb::yadgar::memory::v1::memory_db_service_client::MemoryDbServiceClient;
 use crate::pb::yadgar::memoryapi::v1::memory_service_server::MemoryServiceServer;
+use crate::pb::yadgar::queueapi::v1::queue_service_client::QueueServiceClient;
+use crate::pb::yadgar::queueapi::v1::write_sink_service_server::WriteSinkServiceServer;
 use crate::pb::yadgar::recall::v1::retrieval_provider_service_server::RetrievalProviderServiceServer;
 use crate::pb::yadgar::tagapi::v1::tag_service_client::TagServiceClient;
 use crate::scan::{Fields, SecretScan};
@@ -54,7 +61,15 @@ use crate::scan::{Fields, SecretScan};
 /// The caller gate on `AdjustHeat` and `ListHeatTargets` (ADR-1834) and the
 /// two verbs behind it.
 mod caller;
-pub use caller::{CALLER_REFUSED, HEAT_CALLER, NO_CALLER};
+pub use caller::{CALLER_REFUSED, GATEWAY_CALLER, HEAT_CALLER, NO_CALLER, WRITE_CALLER};
+
+/// The seal on a queued job (queue QU7, ADR-1703 QQ13).
+pub mod seal;
+/// `SubmitMemory`: the producer half of the queued create (queue QU7).
+mod submit;
+pub use submit::{fingerprint, summary, SUMMARY_CHARS, SUMMARY_PREFIX};
+/// `WriteSinkService.ApplyQueuedWrite`: the sink half (queue QU7).
+mod sink;
 
 /// The eight `MemoryService` handlers. A child module, so it reaches `Memory`'s
 /// private fields and this file's helpers without widening them.
@@ -180,6 +195,7 @@ fn scanned_fields<'a>(
 enum Hop {
     MemoryDb,
     Tag,
+    Queue,
 }
 
 impl Hop {
@@ -187,6 +203,7 @@ impl Hop {
         match self {
             Hop::MemoryDb => "memory-db",
             Hop::Tag => "tag",
+            Hop::Queue => "queue",
         }
     }
 
@@ -194,6 +211,7 @@ impl Hop {
         match self {
             Hop::MemoryDb => "memoryDb.requestTimeoutSeconds",
             Hop::Tag => "tag.requestTimeoutSeconds",
+            Hop::Queue => "queue.requestTimeoutSeconds",
         }
     }
 
@@ -301,6 +319,14 @@ pub struct Memory {
     tag_ceiling: Duration,
     /// The shared secret scanner, built once at boot (M23).
     scan: SecretScan,
+    /// The `queue` hop `SubmitMemory` enqueues through, with its ceiling
+    /// (queue QU7). `None` until [`Memory::with_queue`]: `SubmitMemory` then
+    /// answers `UNAVAILABLE`.
+    queue: Option<(QueueServiceClient<Channel>, Duration)>,
+    /// The sealing keys (ADR-1703 QQ13). `None` while `sealKey.secretName`
+    /// is unset (ADR-1851 step 1): `SubmitMemory` and `ApplyQueuedWrite` then
+    /// answer `UNAVAILABLE`, so nothing is queued or applied unsealed.
+    seal: Option<std::sync::Arc<seal::SealKeys>>,
 }
 
 impl Memory {
@@ -319,6 +345,8 @@ impl Memory {
             db_ceiling,
             tag_ceiling,
             scan,
+            queue: None,
+            seal: None,
         }
     }
 
@@ -376,8 +404,17 @@ impl Memory {
 /// There is no encoding cap: a reply holds at most what a request held.
 pub const MAX_DECODING_MESSAGE_BYTES: usize = crate::scan::MAX_INPUT_BYTES;
 
-/// Both services this binary serves, on the one listener `server` binds
-/// (M12): `MemoryService` and recall's `RetrievalProviderService`, over the
+/// The largest `ApplyQueuedWriteRequest` the sink decodes, in bytes (#1256):
+/// the 4,194,304-byte payload bound `queue-db` enforces, plus 65,536 bytes
+/// for the `Scope`, the key, the job id and the seal around it. At tonic's
+/// default of 4 MiB a valid job at the payload bound would answer
+/// `OUT_OF_RANGE`, which `write` settles `REFUSED`: a notice instead of a
+/// write.
+pub const SINK_MAX_DECODING_MESSAGE_BYTES: usize = 4_194_304 + 65_536; // ADR-0569-EXCEPTION(CB): contract bound, not a knob — queue-db's payload bound plus the envelope (#1256).
+
+/// The services this binary serves, on the one listener `server` binds
+/// (M12, QU7): `MemoryService`, recall's `RetrievalProviderService` and
+/// queue's `WriteSinkService`, over the
 /// same `Memory` and so the same channels and ceilings. The binary's boot and
 /// `tests/provider.rs` both build their router here, so the test serves what
 /// the pod serves.
@@ -388,8 +425,12 @@ pub fn routes(server: &mut Server, memory: Memory) -> Router {
                 .max_decoding_message_size(MAX_DECODING_MESSAGE_BYTES),
         )
         .add_service(
-            RetrievalProviderServiceServer::new(memory)
+            RetrievalProviderServiceServer::new(memory.clone())
                 .max_decoding_message_size(MAX_DECODING_MESSAGE_BYTES),
+        )
+        .add_service(
+            WriteSinkServiceServer::new(memory)
+                .max_decoding_message_size(SINK_MAX_DECODING_MESSAGE_BYTES),
         )
 }
 

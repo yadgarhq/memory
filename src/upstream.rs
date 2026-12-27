@@ -92,6 +92,9 @@ pub const MEMORY_DB: &str = "MEMORY_DB";
 /// The prefix of the `tag` hop's variables (D51).
 pub const TAG: &str = "TAG";
 
+/// The `queue` hop (queue QU7): `SubmitMemory` calls `EnqueueWrite` on it.
+pub const QUEUE: &str = "QUEUE";
+
 /// What a deployment got wrong about the transport, before anything is dialled.
 #[derive(Debug, thiserror::Error)]
 pub enum TlsConfigError {
@@ -101,7 +104,8 @@ pub enum TlsConfigError {
          it unset or empty is refused exactly like any other value outside the two it accepts. \
          Write \"1\" to dial over TLS or \"0\" to dial in cleartext. The chart renders this \
          from the upstream's `tls.enabled`: `memoryDb.tls.enabled` for MEMORY_DB, \
-         `tag.tls.enabled` for TAG."
+         `tag.tls.enabled` for TAG, \
+         `queue.tls.enabled` for QUEUE."
     )]
     EnabledNotBoolean(&'static str, String),
 
@@ -365,6 +369,12 @@ pub const MEMORY_DB_TIMEOUT: Ceiling = Ceiling {
 pub const TAG_TIMEOUT: Ceiling = Ceiling {
     variable: "TAG_REQUEST_TIMEOUT_SECONDS",
     chart_key: "tag.requestTimeoutSeconds",
+};
+
+/// The `queue` hop's ceiling (queue QU7; values 14, schema 14-59).
+pub const QUEUE_TIMEOUT: Ceiling = Ceiling {
+    variable: "QUEUE_REQUEST_TIMEOUT_SECONDS",
+    chart_key: "queue.requestTimeoutSeconds",
 };
 
 impl Ceiling {

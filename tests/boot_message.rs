@@ -295,3 +295,41 @@ fn a_missing_or_bad_secret_scan_deadline_refuses_the_boot() {
         assert!(line.contains("secretScan.deadlineMs"), "{value:?}: {line}");
     }
 }
+
+/// QUEUE QU7: with any one of the queue hop's variables unset, `memory`
+/// refuses to boot naming THAT variable. All are read before `shared.yaml`.
+#[test]
+fn each_unset_queue_variable_refuses_the_boot_by_name() {
+    for var in [
+        "QUEUE_HOST",
+        "QUEUE_PORT",
+        "QUEUE_TLS_ENABLED",
+        "QUEUE_REQUEST_TIMEOUT_SECONDS",
+    ] {
+        let mut vars = cleartext_env();
+        vars.retain(|(k, _)| *k != var);
+        let line = refusal_without_mounts(&vars);
+        assert!(
+            line.contains(var),
+            "{var}: the refusal must name the variable: {line}"
+        );
+    }
+}
+
+/// QUEUE QU7: a sealing-key path that is set but empty, or names a directory
+/// with no readable key, refuses the boot naming it. Unset, the boot goes on
+/// (ADR-1851 step 1: `sealKey.secretName` is not yet required).
+#[test]
+fn a_set_but_unusable_sealing_key_path_refuses_the_boot() {
+    let missing = std::env::temp_dir().join("yadgar-memory-no-such-seal-dir");
+    let missing = missing.display().to_string();
+    for value in ["", missing.as_str()] {
+        let mut vars = cleartext_env();
+        vars.push(("MEMORY_SEAL_KEY_DIR", value));
+        let line = refusal_without_mounts(&vars);
+        assert!(
+            line.contains("MEMORY_SEAL_KEY_DIR") || line.contains("sealKey.secretName"),
+            "{value:?}: {line}"
+        );
+    }
+}

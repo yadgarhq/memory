@@ -21,7 +21,9 @@ use tonic::transport::Server;
 use yadgar_lifecycle::{drain_within, shutdown, Drain, DRAIN_BUDGET};
 use yadgar_memory::rotate::{self, Inputs, Schedule};
 use yadgar_memory::serve::{ClientAuth, ServerTls};
+use yadgar_memory::service::seal::{SealKeys, KEY_CHART_KEY, KEY_DIR_VARIABLE};
 use yadgar_memory::service::Memory;
+use yadgar_memory::upstream::{self, UpstreamTls, QUEUE, QUEUE_TIMEOUT};
 
 use crate::{env_required, refusal};
 
@@ -145,4 +147,80 @@ pub async fn serve_until_drained(
     }
 
     Ok(())
+}
+
+/// THE PRODUCER'S HOPS (queue QU7): the `queue` channel `SubmitMemory`
+/// enqueues through, and the sealing keys `SubmitMemory` and
+/// `ApplyQueuedWrite` use.
+///
+/// Read in `main`'s order: the values first, so the watch set can hold the
+/// queue's TLS files and the key files as they were read, then the dial.
+pub struct Producer {
+    host: String,
+    port: u16,
+    pub tls: Option<UpstreamTls>,
+    pub ceiling: std::time::Duration,
+    pub keys: Option<SealKeys>,
+}
+
+impl Producer {
+    /// `QUEUE_HOST`, `QUEUE_PORT`, `QUEUE_TLS_*` and
+    /// `QUEUE_REQUEST_TIMEOUT_SECONDS` are required with no default
+    /// (ADR-0569); the chart renders them from `queue.*`.
+    ///
+    /// `MEMORY_SEAL_KEY_DIR` is NOT required yet (ADR-1851 step 1): the chart
+    /// renders it only when `sealKey.secretName` is set, and the parent chart
+    /// does not set it before this release. Unset, `memory` boots and both
+    /// producer verbs answer `UNAVAILABLE`. Set, the key files must read and
+    /// parse, or the boot is refused naming the file (D69: a permanent gap).
+    pub fn from_env() -> Result<Self, String> {
+        let host = env_required("QUEUE_HOST")?;
+        let port = crate::port("QUEUE_PORT")?;
+        let tls = UpstreamTls::from_env(QUEUE).map_err(|e| e.to_string())?;
+        let ceiling = QUEUE_TIMEOUT.from_env().map_err(|e| e.to_string())?;
+        let keys = match std::env::var(KEY_DIR_VARIABLE) {
+            Ok(dir) if !dir.is_empty() => Some(SealKeys::read_dir(std::path::Path::new(&dir))?),
+            Ok(_) => {
+                return Err(format!(
+                    "{KEY_DIR_VARIABLE} is set but EMPTY. Unset it, or point it at the \
+                     directory `{KEY_CHART_KEY}` is mounted at."
+                ))
+            }
+            Err(_) => {
+                tracing::warn!(
+                    variable = KEY_DIR_VARIABLE,
+                    chart_key = KEY_CHART_KEY,
+                    "no sealing key is mounted: SubmitMemory and ApplyQueuedWrite answer \
+                     UNAVAILABLE until it is (ADR-1851 step 1)"
+                );
+                None
+            }
+        };
+        Ok(Self {
+            host,
+            port,
+            tls,
+            ceiling,
+            keys,
+        })
+    }
+
+    /// `memory` with the `queue` hop dialled (lazily, ADR-0532) and the keys
+    /// attached.
+    pub async fn attach(self, memory: Memory) -> Result<Memory, String> {
+        let channel = upstream::connect(&self.host, self.port, self.tls.as_ref(), self.ceiling)
+            .await
+            .map_err(|e| refusal(&e))?;
+        tracing::info!(
+            queue_tls = self.tls.is_some(),
+            queue_ceiling_secs = self.ceiling.as_secs(),
+            seal_key_id = self.keys.as_ref().map(SealKeys::current_id),
+            "connected to queue"
+        );
+        let memory = memory.with_queue(channel, self.ceiling);
+        Ok(match self.keys {
+            Some(keys) => memory.with_seal_keys(keys),
+            None => memory,
+        })
+    }
 }

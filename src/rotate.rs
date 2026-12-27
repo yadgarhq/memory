@@ -52,6 +52,7 @@ pub use yadgar_lifecycle::rotate::{
     CERTIFICATE_NOT_AFTER, WATCHED_FILES_UNREADABLE,
 };
 
+use crate::service::seal::SealKeys;
 use crate::upstream::UpstreamTls;
 use yadgar_lifecycle::serve_tls::ServerTls;
 
@@ -96,6 +97,19 @@ impl Material for UpstreamTls {
     }
 }
 
+/// The sealing keys (queue QU7, ADR-1703 QQ13): `current` and, when
+/// present, `previous`, as [`SealKeys::read_dir`] read them. A replaced
+/// Secret ends the process like a rotated certificate, and the next boot
+/// seals under the new current key (ADR-0523).
+impl Material for SealKeys {
+    fn files(&self) -> Vec<File<'_>> {
+        SealKeys::files(self)
+            .iter()
+            .map(|path| File::read(path))
+            .collect()
+    }
+}
+
 /// Everything this deployment read at boot, hashed as it was read.
 ///
 /// **THE LIST IS THE ASSERTION.** A service lists what it HAS. TLS is opt-in at
@@ -125,7 +139,12 @@ pub fn watch_set(
     listener: Option<&ServerTls>,
     memory_db: Option<&UpstreamTls>,
     tag: Option<&UpstreamTls>,
+    queue: Option<&UpstreamTls>,
+    seal: Option<&SealKeys>,
     config: &Configuration,
 ) -> Inputs {
-    Inputs::of(SERVICE, &[&listener, &memory_db, &tag, config])
+    Inputs::of(
+        SERVICE,
+        &[&listener, &memory_db, &tag, &queue, &seal, config],
+    )
 }

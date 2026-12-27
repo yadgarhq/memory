@@ -216,6 +216,21 @@ spec:
             # `values.schema.json`; default 1000.
             - name: MEMORY_SECRET_SCAN_DEADLINE_MS
               value: {{ .Values.secretScan.deadlineMs | int64 | quote }}
+            # THE queue HOP (queue QU7): SubmitMemory's EnqueueWrite. Rendered
+            # unconditionally; the binary refuses an absent one (ADR-0569).
+            - name: QUEUE_HOST
+              value: {{ .Values.queue.host | quote }}
+            - name: QUEUE_PORT
+              value: {{ .Values.queue.port | int64 | quote }}
+            - name: QUEUE_REQUEST_TIMEOUT_SECONDS
+              value: {{ .Values.queue.requestTimeoutSeconds | quote }}
+            {{- if and (kindIs "map" .Values.sealKey) .Values.sealKey.secretName }}
+            # THE SEALING KEY (ADR-1703 QQ13). Rendered only when
+            # `sealKey.secretName` is set (ADR-1851 step 1); unset, memory
+            # boots and its two producer verbs answer UNAVAILABLE.
+            - name: MEMORY_SEAL_KEY_DIR
+              value: /var/run/secrets/seal-key
+            {{- end }}
             # STATED HERE BECAUSE THE BINARY NO LONGER CARRIES A DEFAULT
             # (ADR-0569). Both used to fall back to a compiled-in value when
             # unset; that fallback is gone, so a value it renders nowhere is a
@@ -314,6 +329,25 @@ spec:
             {{- if and (kindIs "map" .Values.tag) (kindIs "map" .Values.tag.tls) .Values.tag.tls.domain }}
             - name: TAG_TLS_DOMAIN
               value: {{ .Values.tag.tls.domain | quote }}
+            {{- end }}
+            # THE HOP TO queue (queue QU7), rendered exactly as TAG_TLS_*.
+            # QUEUE_TLS_ENABLED is unconditional; `queue.tls.enabled` unset
+            # renders "0" until a later release makes it required (ADR-1851).
+            - name: QUEUE_TLS_ENABLED
+              value: {{ ternary "1" "0" (not (not (and (kindIs "map" .Values.queue) (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled))) | quote }}
+            {{- if (and (kindIs "map" .Values.queue) (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled) }}
+            - name: QUEUE_TLS_CA_FILE
+              value: /var/run/config/queue-ca/ca.pem
+            {{- end }}
+            {{- if and (and (kindIs "map" .Values.queue) (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled) .Values.queue.tls.clientCertSecret }}
+            - name: QUEUE_TLS_CLIENT_CERT_FILE
+              value: /var/run/secrets/queue-client-cert/client.crt
+            - name: QUEUE_TLS_CLIENT_KEY_FILE
+              value: /var/run/secrets/queue-client-cert/client.key
+            {{- end }}
+            {{- if and (kindIs "map" .Values.queue) (kindIs "map" .Values.queue.tls) .Values.queue.tls.domain }}
+            - name: QUEUE_TLS_DOMAIN
+              value: {{ .Values.queue.tls.domain | quote }}
             {{- end }}
             # THE OTHER DIRECTION: what a caller reaching THIS service gets.
             #
@@ -566,6 +600,23 @@ spec:
               mountPath: /var/run/secrets/tag-client-cert
               readOnly: true
             {{- end }}
+            {{- if (and (kindIs "map" .Values.queue) (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled) }}
+            - name: queue-ca
+              mountPath: /var/run/config/queue-ca
+              readOnly: true
+            {{- end }}
+            {{- if and (and (kindIs "map" .Values.queue) (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled) .Values.queue.tls.clientCertSecret }}
+            - name: queue-client-cert
+              mountPath: /var/run/secrets/queue-client-cert
+              readOnly: true
+            {{- end }}
+            {{- if and (kindIs "map" .Values.sealKey) .Values.sealKey.secretName }}
+            # A DIRECTORY MOUNT, never subPath: the ADR-0523 watch must see a
+            # replaced Secret. Mounted into memory only (ADR-1703 QQ13).
+            - name: seal-key
+              mountPath: /var/run/secrets/seal-key
+              readOnly: true
+            {{- end }}
             {{- if and (kindIs "map" .Values.tls) .Values.tls.enabled }}
             # A DIRECTORY MOUNT for the same reason, and here it matters more: a
             # frozen serving certificate EXPIRES, and every caller starts
@@ -659,6 +710,38 @@ spec:
                 path: client.crt
               - key: {{ required "tag.tls.clientKeySecretKey names the key inside tag.tls.clientCertSecret that holds the client private key and must be set whenever tag.tls.clientCertSecret is; see the chart's values.yaml" .Values.tag.tls.clientKeySecretKey | quote }}
                 path: client.key
+        {{- end }}
+        {{- if (and (kindIs "map" .Values.queue) (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled) }}
+        # The same shape as `tag-ca` above (queue QU7).
+        - name: queue-ca
+          secret:
+            secretName: {{ required "queue.tls.caSecret holds the CA bundle queue is verified against and must be set whenever queue.tls.enabled is; see the chart's values.yaml" .Values.queue.tls.caSecret }}
+            optional: true
+            items:
+              - key: {{ required "queue.tls.caSecretKey names the key inside queue.tls.caSecret that holds the CA bundle and must be set whenever queue.tls.enabled is; see the chart's values.yaml" .Values.queue.tls.caSecretKey | quote }}
+                path: ca.pem
+        {{- end }}
+        {{- if and (and (kindIs "map" .Values.queue) (kindIs "map" .Values.queue.tls) .Values.queue.tls.enabled) .Values.queue.tls.clientCertSecret }}
+        # The same shape as `tag-client-cert` above (queue QU7).
+        - name: queue-client-cert
+          secret:
+            secretName: {{ .Values.queue.tls.clientCertSecret }}
+            optional: true
+            items:
+              - key: {{ required "queue.tls.clientCertSecretKey names the key inside queue.tls.clientCertSecret that holds the client certificate and must be set whenever queue.tls.clientCertSecret is; see the chart's values.yaml" .Values.queue.tls.clientCertSecretKey | quote }}
+                path: client.crt
+              - key: {{ required "queue.tls.clientKeySecretKey names the key inside queue.tls.clientCertSecret that holds the client private key and must be set whenever queue.tls.clientCertSecret is; see the chart's values.yaml" .Values.queue.tls.clientKeySecretKey | quote }}
+                path: client.key
+        {{- end }}
+        {{- if and (kindIs "map" .Values.sealKey) .Values.sealKey.secretName }}
+        # THE SEALING KEY (queue QU7). The whole Secret: `current` and, after
+        # a rotation, `previous`. Optional, as the other mounts: a missing
+        # Secret leaves `current` absent and the binary refuses to boot naming
+        # the file, which says more than a pod stuck in ContainerCreating.
+        - name: seal-key
+          secret:
+            secretName: {{ .Values.sealKey.secretName }}
+            optional: true
         {{- end }}
         {{- if and (kindIs "map" .Values.tls) .Values.tls.enabled }}
         - name: serving-cert

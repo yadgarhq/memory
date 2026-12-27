@@ -219,6 +219,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let secret_scan = SecretScan::new(scan_deadline)
         .map_err(|e| format!("the secret scanner could not be built: {e}"))?;
 
+    // THE QUEUE HOP AND THE SEALING KEYS (queue QU7), read before the watch
+    // set so it holds the files as they were read.
+    let producer = boot::Producer::from_env()?;
+
     // STEP 2A OF THE ROTATION-KNOB CUT-OVER (ADR-0569, ADR-0570). The document
     // `yadgarhq/config` renders into the `shared` ConfigMap, mounted at
     // `/etc/yadgar/config/shared/shared.yaml`. There is no compiled-in default
@@ -230,7 +234,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // DIALS (ADR-0523): the listener's identity, BOTH upstreams' CA bundles and
     // client identities, and the mounted document. One call, the same one
     // `tests/assembly.rs` makes.
-    let watch_inputs = rotate::watch_set(tls.as_ref(), db_tls.as_ref(), tag_tls.as_ref(), &config);
+    let watch_inputs = rotate::watch_set(
+        tls.as_ref(),
+        db_tls.as_ref(),
+        tag_tls.as_ref(),
+        producer.tls.as_ref(),
+        producer.keys.as_ref(),
+        &config,
+    );
 
     // A value the document names and this binary cannot use is refused here,
     // on a cleartext deployment too.
@@ -261,6 +272,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         tag_ceiling,
         secret_scan,
     );
+    let memory = producer.attach(memory).await?;
 
     boot::serve_until_drained(server, tls, memory, watch_inputs, schedule).await
 }

@@ -82,6 +82,47 @@ message CreateMemoryResponse {
   repeated yadgar.tag.v1.ResolvedTag tags = 2;
 }
 
+// The fields of CreateMemoryRequest, at the same numbers, so its bytes decode
+// as a CreateMemoryRequest (the queued job's payload). It is its own message
+// because buf STANDARD names a request for its RPC.
+message SubmitMemoryRequest {
+  // Required. Queued under this key; the key reaches memory-db and tag as for
+  // CreateMemory when the job is applied.
+  yadgar.common.v1.Idempotency idempotency = 1;
+  yadgar.common.v1.Scope scope = 2;
+  string content = 3;
+  // Names as submitted. Resolved through tag first (D51); memory-db stores
+  // the resolved tag ids, never these strings (ADR-1796).
+  repeated string tags = 4;
+  optional string source_path = 5;
+  optional string provenance_agent = 6;
+  bool is_anchor = 7;
+  optional google.protobuf.Timestamp valid_until = 8;
+  // UNSPECIFIED stores PROJECT in an org project (ProjectKind ORG), and
+  // PRIVATE in an owned project (yadgar.project.v1.ProjectKind PRIVATE or
+  // LOCAL, ADR-1781) or with no project (ADR-1672). A project whose kind
+  // memory-db cannot establish stores PRIVATE (fail closed). TEAM needs
+  // team_id, one of Scope.team_ids.
+  yadgar.common.v1.Visibility visibility = 9;
+  // Set only with TEAM; empty for PRIVATE, PROJECT and ORG.
+  string team_id = 10;
+  // Meaningful only with is_anchor; not refused without it. Over 1,024 bytes
+  // is INVALID_ARGUMENT (ADR-1637).
+  optional string anchor_reason = 11;
+}
+// The write is queued, not applied (ADR-1701).
+// queue-db deletes the job row when the job ends (applied, refused or given
+// up), and the row's unique key is the only claim of the key, so the claim
+// ends with the job. A replay (the same job id) is promised only while the
+// job is pending. After the job ends, the same key enqueues a new job with a
+// new job id, and the sink's own D9 claim decides whether the write applies
+// again: memory-db replays an identical create it already applied, so no
+// second memory is written (ADR-1722 BGQ11).
+message SubmitMemoryResponse {
+  string idempotency_key = 1; // the key the write was queued under
+  string job_id = 2; // yadgar:write-job:<uuidv7> (ADR-1701)
+}
+
 message ReadMemoryRequest {
   yadgar.common.v1.Scope scope = 1;
   string id = 2;
@@ -242,6 +283,9 @@ message ListHeatTargetsResponse {
 
 service MemoryService {
   rpc CreateMemory(CreateMemoryRequest) returns (CreateMemoryResponse);
+  // Queues a create instead of applying it: runs the checks that need no
+  // corpus, commits a job through queue, and returns its id (ADR-1701 QQ3).
+  rpc SubmitMemory(SubmitMemoryRequest) returns (SubmitMemoryResponse);
   rpc ReadMemory(ReadMemoryRequest) returns (ReadMemoryResponse);
   rpc BatchReadMemories(BatchReadMemoriesRequest) returns (BatchReadMemoriesResponse);
   rpc FindMemories(FindMemoriesRequest) returns (FindMemoriesResponse);

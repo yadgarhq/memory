@@ -60,6 +60,13 @@ yadgar-secret-scan = { git = "https://github.com/yadgarhq/secret-scan.git", tag 
 # The facade only, for `yadgar_memory_secret_scan_refusals_total` (the crate
 # plan's false-positive signal). The binary installs the exporter through
 # yadgar-telemetry; this crate only records.
+# THE SEAL (queue QU7; ADR-1703 QQ13; plans/the-queue-module.md, "The seal"):
+# HMAC-SHA256 over the job's canonical Scope, key and payload, and the
+# 32-byte request fingerprint `EnqueueWrite` carries (D9). `sha2` is already
+# in the lock file (by way of the lifecycle crate); `hmac` is its RustCrypto
+# companion, and `verify_slice` compares in constant time.
+hmac = "0.13"
+sha2 = "0.11"
 metrics = "0.25"
 prost = "0.14"
 prost-types = "0.14"

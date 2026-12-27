@@ -15,19 +15,22 @@ ids and fail open). The build plan is `plans/the-memory-module.md`.
 
 ## What this release serves
 
-Stage M5 of the plan: the six `MemoryService` RPCs, M15's `AdjustHeat`, and
-M27's `ListHeatTargets`.
+Stage M5 of the plan: the six `MemoryService` RPCs, M15's `AdjustHeat`,
+M27's `ListHeatTargets`, and the queued create of queue QU7: `SubmitMemory`
+and `WriteSinkService.ApplyQueuedWrite`.
 
-| RPC                 | memory-db call     | tag call                                                        |
-| ------------------- | ------------------ | --------------------------------------------------------------- |
-| `CreateMemory`      | `CreateMemory`     | `ResolveTags` when the request has tags                         |
-| `EditMemory`        | `UpdateMemory`     | `ResolveTags` when the mask holds `tags`                        |
-| `RemoveMemory`      | `DeleteMemory`     | none                                                            |
-| `ReadMemory`        | `GetMemory`        | one `BatchGetTags` when the record has tags, fail open          |
-| `BatchReadMemories` | `BatchGetMemories` | one `BatchGetTags` over the distinct ids, fail open             |
-| `FindMemories`      | `ListMemories`     | one `BatchGetTags` over the distinct ids of the page, fail open |
-| `AdjustHeat`        | `AdjustHeat`       | none                                                            |
-| `ListHeatTargets`   | `ListHeatTargets`  | none                                                            |
+| RPC                 | memory-db call                | tag call                                                        |
+| ------------------- | ----------------------------- | --------------------------------------------------------------- |
+| `CreateMemory`      | `CreateMemory`                | `ResolveTags` when the request has tags                         |
+| `EditMemory`        | `UpdateMemory`                | `ResolveTags` when the mask holds `tags`                        |
+| `RemoveMemory`      | `DeleteMemory`                | none                                                            |
+| `ReadMemory`        | `GetMemory`                   | one `BatchGetTags` when the record has tags, fail open          |
+| `BatchReadMemories` | `BatchGetMemories`            | one `BatchGetTags` over the distinct ids, fail open             |
+| `FindMemories`      | `ListMemories`                | one `BatchGetTags` over the distinct ids of the page, fail open |
+| `AdjustHeat`        | `AdjustHeat`                  | none                                                            |
+| `ListHeatTargets`   | `ListHeatTargets`             | none                                                            |
+| `SubmitMemory`      | none (`queue` `EnqueueWrite`) | none                                                            |
+| `ApplyQueuedWrite`  | `CreateMemory`                | `ResolveTags` when the payload has tags                         |
 
 - **A tagged write** calls `ResolveTags` with the submitted names,
   `reject_unknown = false` and key `memory:<key>`. memory-db receives the
@@ -51,6 +54,25 @@ M27's `ListHeatTargets`.
 - **`ListHeatTargets` adds no check after the gate.** memory sends memory-db
   the request as given and returns the page as given. The page bounds, the
   token and every refusal are memory-db's.
+- **`SubmitMemory` admits the gateway only** (`gateway-caller`). It runs the
+  request-only checks (the key, `anchor_reason`, non-empty `content`, the
+  visibility and the team rule) and the secret scan over `content`,
+  `anchor_reason`, each tag, `source_path` and `provenance_agent`, seals the
+  job, and calls `queue` `EnqueueWrite` with target `MEMORY_CREATE`. It
+  answers `{idempotency_key, job_id}`. `queue`'s `RESOURCE_EXHAUSTED` and
+  `INVALID_ARGUMENT` pass through; every other failure is `UNAVAILABLE`.
+- **`ApplyQueuedWrite` admits `write` only** (`write-caller`), and no name is
+  a refusal. It verifies the seal first (`INVALID_ARGUMENT`
+  `SEAL_INVALID:`, counted on `yadgar_memory_seal_refused_total`), decodes
+  the payload as `CreateMemoryRequest`, replaces its `scope` and key with the
+  job's, and runs the `CreateMemory` path. A replay of a job is a D9 replay
+  at memory-db. The server decodes a request up to 4,259,840 bytes, so a job
+  at queue-db's 4 MiB payload bound applies (#1256).
+- **The seal** is one key-id byte and HMAC-SHA256 over the length-prefixed
+  canonical `Scope` (every field), the key and the payload. The keys come
+  from the Secret `sealKey.secretName`: `current` and, after a rotation,
+  `previous`, each `<id>:<hex>`. Until the key is set, both verbs answer
+  `UNAVAILABLE`.
 - **Every other refusal** from memory-db or tag reaches the caller unchanged,
   code and message.
 
@@ -67,6 +89,10 @@ renders each one.
 | `TAG_HOST`, `TAG_PORT`              | `tag.host`, `tag.port`           |                                      |
 | `TAG_REQUEST_TIMEOUT_SECONDS`       | `tag.requestTimeoutSeconds`      | chart 15..=59 (ADR-1006), default 15 |
 | `TAG_TLS_*`                         | `tag.tls.*`                      | `ENABLED` is exactly `1` or `0`      |
+| `QUEUE_HOST`, `QUEUE_PORT`          | `queue.host`, `queue.port`       | default `queue`, 50052               |
+| `QUEUE_REQUEST_TIMEOUT_SECONDS`     | `queue.requestTimeoutSeconds`    | 14..=59, default 14                  |
+| `QUEUE_TLS_*`                       | `queue.tls.*`                    | `ENABLED` is exactly `1` or `0`      |
+| `MEMORY_SEAL_KEY_DIR`               | `sealKey.secretName`             | not yet required (ADR-1851)          |
 | `LISTEN`, `METRICS_LISTEN`          | rendered                         | gRPC on 50052, metrics on 9090       |
 | `LISTEN_TLS_*`, `LISTEN_*` limits   | `tls.*`, `server.limits.*`       | from `yadgar-lifecycle`              |
 

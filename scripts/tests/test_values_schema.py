@@ -110,7 +110,12 @@ OPEN_VALUES_PATHS = ("resources", "rollingUpdate")
 # named refusal a bare `off` needs — YAML reads it as `false` (coordinator
 # convention item 1). BOOLEAN_SWITCHES is the typed subset.
 REQUIRED_NO_DEFAULT = ("tls.enabled", "memoryDb.tls.enabled", "tag.tls.enabled", "tls.clientAuth")
-BOOLEAN_SWITCHES = ("tls.enabled", "memoryDb.tls.enabled", "tag.tls.enabled")
+BOOLEAN_SWITCHES = ("tls.enabled", "memoryDb.tls.enabled", "tag.tls.enabled", "queue.tls.enabled")
+
+# QUEUE QU7, ADR-1851 STEP 1: keys with no default that are NOT yet required.
+# The parent chart sets them first; a later release moves them into
+# REQUIRED_NO_DEFAULT. Declared in the schema, absent from `values.yaml`.
+PENDING_REQUIRED = ("queue.tls.enabled", "sealKey.secretName")
 
 # THE TYPED, BOUNDED, REQUIRED LEAVES THAT DO SHIP A DEFAULT. Each is
 # `type: integer` with a `minimum` and `maximum`, and its parent lists it under
@@ -133,6 +138,9 @@ REQUIRED_BOUNDED_INTEGER = {
     # M23: the secret scan's own deadline in milliseconds, up to dial's longest
     # request ceiling (59 s). Default 1000 (plans/the-secret-scan-crate.md).
     "secretScan.deadlineMs": (1, 59000),
+    # queue QU7: the queue hop's ceiling, values 14, schema 14-59 (the queue
+    # plan, "Request bounds").
+    "queue.requestTimeoutSeconds": (14, 59),
     "server.limits.maxConcurrentStreams": (1, 10000),
     "server.limits.keepaliveIntervalSeconds": (1, 3600),
     "server.limits.keepaliveTimeoutSeconds": (1, 600),
@@ -275,9 +283,9 @@ def test_the_schema_closes_every_block():
 def test_the_schema_declares_exactly_the_keys_values_yaml_and_the_extras_supply():
     # REQUIRED_NO_DEFAULT keys are declared in the schema but deliberately
     # absent from `values.yaml` (ADR-0845) — see that set's own comment.
-    assert declared_key_set(load_schema()) - set(REQUIRED_NO_DEFAULT) == supplied_key_set(
-        load_values()
-    )
+    assert declared_key_set(load_schema()) - set(REQUIRED_NO_DEFAULT) - set(
+        PENDING_REQUIRED
+    ) == supplied_key_set(load_values()) - {"sealKey"}
 
 
 def test_the_schema_declares_global_as_a_bare_open_map():
@@ -1003,3 +1011,33 @@ def test_a_null_or_scalar_limits_block_is_refused_naming_it_by_the_render_check(
     assert named in result.stderr, result.stderr
     assert "nil pointer" not in result.stderr, result.stderr
     assert "can't evaluate field" not in result.stderr, result.stderr
+
+
+# QUEUE QU7 AND ADR-1851 STEP 1. `sealKey.secretName` and `queue.tls.enabled`
+# are new keys with no default that a deployed parent does not set yet. They
+# are declared, closed and typed, and NOT `required`: a later release adds them
+# to `required` once the parent sets them. When the key test below turns red,
+# that later release has landed; move both into REQUIRED_NO_DEFAULT.
+def test_the_seal_key_and_queue_tls_switch_are_declared_but_not_yet_required():
+    schema = load_schema()["properties"]
+    seal = schema["sealKey"]
+    assert seal["additionalProperties"] is False
+    assert seal["properties"]["secretName"] == {}
+    assert "required" not in seal
+    assert "sealKey" not in load_schema().get("required", [])
+    queue_tls = schema["queue"]["properties"]["tls"]
+    assert queue_tls["properties"]["enabled"] == {"type": "boolean"}
+    assert "required" not in queue_tls
+    values = yaml.safe_load((CHART / "values.yaml").read_text())
+    assert values["sealKey"] == {}, "no default sealing Secret"
+    assert "enabled" not in values["queue"]["tls"]
+
+
+def test_the_seal_key_renders_its_mount_only_when_named(tmp_path):
+    bare = render()
+    assert bare.returncode == 0, bare.stderr
+    assert "MEMORY_SEAL_KEY_DIR" not in bare.stdout
+    named = render("--set", "sealKey.secretName=memory-seal-key")
+    assert named.returncode == 0, named.stderr
+    assert "MEMORY_SEAL_KEY_DIR" in named.stdout
+    assert "secretName: memory-seal-key" in named.stdout
