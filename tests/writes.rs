@@ -416,6 +416,24 @@ async fn an_anchor_reason_over_1024_bytes_is_refused_before_any_call() {
     assert_eq!(db.calls(), 0);
 }
 
+/// Yaadgaar 1268: empty content on `CreateMemory` is `INVALID_ARGUMENT`
+/// before any upstream call, with the text `SubmitMemory` uses.
+#[tokio::test]
+async fn empty_content_is_refused_before_any_call() {
+    let Rig { memory, db, stub } = rig().await;
+    let mut request = create(&["decision"], "k1").into_inner();
+    request.content = String::new();
+
+    let status = memory
+        .create_memory(Request::new(request))
+        .await
+        .expect_err("refused");
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(status.message(), "content is empty; a memory holds text");
+    assert!(stub.calls().is_empty(), "{:?}", stub.calls());
+    assert_eq!(db.calls(), 0);
+}
+
 /// M5: `anchor_reason "r"` with mask `["anchor_reason"]`: memory-db receives
 /// `anchor_reason` `r` and that mask path.
 #[tokio::test]

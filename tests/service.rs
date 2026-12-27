@@ -42,6 +42,7 @@ async fn new_thing(rig: &Rig) -> String {
         .create_memory(Request::new(api::CreateMemoryRequest {
             idempotency: Some(common::Idempotency { key: "k0".into() }),
             scope: scope(),
+            content: "a body".into(),
             tags: vec!["new-thing".into()],
             ..Default::default()
         }))
