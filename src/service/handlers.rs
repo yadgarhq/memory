@@ -2,8 +2,9 @@
 //! its `mod handlers;` documents: the trait implementation is here, and
 //! everything it calls stayed there, in `tags`, or in `caller` (`AdjustHeat`, `ListHeatTargets`).
 //!
-//! Each handler checks what the logic tier refuses before any upstream call,
-//! then makes its calls under one `Deadline` (ADR-1019).
+//! Each handler refuses `write`'s client leaf first (yaadgaar #1289), checks
+//! what the logic tier refuses before any upstream call, then makes its calls
+//! under one `Deadline` (ADR-1019).
 
 use tonic::{Request, Response, Status};
 use yadgar_dial::Deadline;
@@ -11,6 +12,7 @@ use yadgar_lifecycle::serve_tls::caller_common_name;
 use yadgar_telemetry::observe::Call;
 use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
 
+use super::caller::{refuse, WRITE_CALLER};
 use super::submit::check_content;
 use super::tags::distinct;
 use super::{
@@ -22,6 +24,13 @@ use crate::pb::yadgar::memory::v1 as db;
 use crate::pb::yadgar::memoryapi::v1 as api;
 use crate::pb::yadgar::memoryapi::v1::memory_service_server::MemoryService;
 
+/// Refuse `write`'s client leaf on `rpc` (yaadgaar #1289). `write` reaches
+/// this port for `ApplyQueuedWrite` alone; every `MemoryService` verb that
+/// does not already admit one other name runs this first.
+fn refuse_write(rpc: &'static str, caller: Option<&str>) -> Result<(), Status> {
+    refuse(rpc, WRITE_CALLER, caller)
+}
+
 #[tonic::async_trait]
 impl MemoryService for Memory {
     async fn create_memory(
@@ -29,6 +38,7 @@ impl MemoryService for Memory {
         request: Request<api::CreateMemoryRequest>,
     ) -> Result<Response<api::CreateMemoryResponse>, Status> {
         let deadline = Deadline::of(&request);
+        let caller = caller_common_name(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -36,7 +46,11 @@ impl MemoryService for Memory {
             Kind::Write,
             tel_scope(req.scope.as_ref()),
         );
-        observed(call, one, self.create(deadline, req)).await
+        observed(call, one, async move {
+            refuse_write("CreateMemory", caller.as_deref())?;
+            self.create(deadline, req).await
+        })
+        .await
     }
 
     /// Queues a create (queue QU7). The peer's verified common name is read
@@ -55,6 +69,7 @@ impl MemoryService for Memory {
         request: Request<api::ReadMemoryRequest>,
     ) -> Result<Response<api::ReadMemoryResponse>, Status> {
         let deadline = Deadline::of(&request);
+        let caller = caller_common_name(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -63,6 +78,7 @@ impl MemoryService for Memory {
             tel_scope(req.scope.as_ref()),
         );
         observed(call, one, async move {
+            refuse_write("ReadMemory", caller.as_deref())?;
             let sent = db::GetMemoryRequest {
                 scope: req.scope.clone(),
                 id: req.id,
@@ -88,6 +104,7 @@ impl MemoryService for Memory {
         request: Request<api::BatchReadMemoriesRequest>,
     ) -> Result<Response<api::BatchReadMemoriesResponse>, Status> {
         let deadline = Deadline::of(&request);
+        let caller = caller_common_name(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -99,6 +116,7 @@ impl MemoryService for Memory {
             call,
             |r: &api::BatchReadMemoriesResponse| r.memories.len(),
             async move {
+                refuse_write("BatchReadMemories", caller.as_deref())?;
                 let sent = db::BatchGetMemoriesRequest {
                     scope: req.scope.clone(),
                     ids: req.ids,
@@ -125,6 +143,7 @@ impl MemoryService for Memory {
         request: Request<api::FindMemoriesRequest>,
     ) -> Result<Response<api::FindMemoriesResponse>, Status> {
         let deadline = Deadline::of(&request);
+        let caller = caller_common_name(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -136,6 +155,7 @@ impl MemoryService for Memory {
             call,
             |r: &api::FindMemoriesResponse| r.memories.len(),
             async move {
+                refuse_write("FindMemories", caller.as_deref())?;
                 check_page_size(req.page_size)?;
                 let sent = db::ListMemoriesRequest {
                     scope: req.scope.clone(),
@@ -165,6 +185,7 @@ impl MemoryService for Memory {
         request: Request<api::EditMemoryRequest>,
     ) -> Result<Response<api::EditMemoryResponse>, Status> {
         let deadline = Deadline::of(&request);
+        let caller = caller_common_name(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -173,6 +194,7 @@ impl MemoryService for Memory {
             tel_scope(req.scope.as_ref()),
         );
         observed(call, one, async move {
+            refuse_write("EditMemory", caller.as_deref())?;
             let key = write_key(req.idempotency.as_ref())?.to_string();
             check_anchor_reason(req.anchor_reason.as_ref())?;
             let paths = req
@@ -232,6 +254,7 @@ impl MemoryService for Memory {
         request: Request<api::RemoveMemoryRequest>,
     ) -> Result<Response<api::RemoveMemoryResponse>, Status> {
         let deadline = Deadline::of(&request);
+        let caller = caller_common_name(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -240,6 +263,7 @@ impl MemoryService for Memory {
             tel_scope(req.scope.as_ref()),
         );
         observed(call, one, async move {
+            refuse_write("RemoveMemory", caller.as_deref())?;
             write_key(req.idempotency.as_ref())?;
             let sent = db::DeleteMemoryRequest {
                 idempotency: req.idempotency,

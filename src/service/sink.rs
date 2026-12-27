@@ -7,14 +7,18 @@
 //! 1. The caller gate: `write`'s leaf alone ([`WRITE_CALLER`]), and no name
 //!    is a refusal (fail closed). `PERMISSION_DENIED`, which `write` retries
 //!    and counts as misconfigured, never a notice.
-//! 2. The seal, over the job's `Scope`, key and RAW payload, before anything
+//! 2. The target: a job whose `target` is not `MEMORY_CREATE` is
+//!    `INVALID_ARGUMENT`, before the seal verify (yaadgaar #1289). The seal
+//!    does not cover `target`, so with one Secret reused for memory and wiki
+//!    a misrouted job would otherwise verify.
+//! 3. The seal, over the job's `Scope`, key and RAW payload, before anything
 //!    reads the payload (ADR-1703 QQ13). A seal that does not verify is
 //!    `INVALID_ARGUMENT` `SEAL_INVALID:`, counted on
 //!    `yadgar_memory_seal_refused_total`, and nothing else runs. With no key
 //!    mounted (ADR-1851 step 1) the answer is `UNAVAILABLE`, so `write`
 //!    retries and nothing is applied unverified.
-//! 3. The payload decodes as `CreateMemoryRequest`, else `INVALID_ARGUMENT`.
-//! 4. Its `scope` and `idempotency` are REPLACED by the job's, and the
+//! 4. The payload decodes as `CreateMemoryRequest`, else `INVALID_ARGUMENT`.
+//! 5. Its `scope` and `idempotency` are REPLACED by the job's, and the
 //!    `CreateMemory` path runs unchanged (`Memory::create`): the scan, then
 //!    `ResolveTags`, then memory-db. Its status is the answer. On success the
 //!    answer is `{}` (D48).
@@ -36,6 +40,7 @@ use super::caller::{admit_only, WRITE_CALLER};
 use super::seal::{SEAL_INVALID, SEAL_REFUSED};
 use super::{observed, one, tel_scope, Memory, SERVICE};
 use crate::pb::yadgar::memoryapi::v1 as api;
+use crate::pb::yadgar::queue::v1::WriteTarget;
 use crate::pb::yadgar::queueapi::v1 as queueapi;
 use crate::pb::yadgar::queueapi::v1::write_sink_service_server::WriteSinkService;
 
@@ -66,6 +71,13 @@ impl Memory {
                 "the write module only (queue QU7)",
                 caller,
             )?;
+            if job.target != WriteTarget::MemoryCreate as i32 {
+                tracing::warn!(job_target = job.target, "refused a job for another target");
+                return Err(Status::invalid_argument(format!(
+                    "memory applies MEMORY_CREATE jobs only, and this job's target is {}",
+                    job.target
+                )));
+            }
             let Some(keys) = self.seal.as_ref() else {
                 tracing::warn!(
                     "ApplyQueuedWrite refused: no sealing key is mounted (sealKey.secretName)"
