@@ -254,13 +254,18 @@ embed:
   requestTimeoutSeconds: 14
   # The TRANSPORT to embed: the server is verified against `caSecret`.
   # `enabled` is NOT schema-required yet (ADR-1851 step 1); unset renders
-  # `EMBED_TLS_ENABLED=0`. NO CLIENT LEAF YET: the parent chart's client-leaf
-  # tripwire refuses a key it does not gather, so the parent gathers
-  # `memory.embed.tls.clientCertSecret` first and a later release adds it here.
+  # `EMBED_TLS_ENABLED=0`. The client leaf has the same shape as `queue.tls`:
+  # the parent chart gathers `memory.embed.tls.clientCertSecret` (chart#182),
+  # so memory declares it here.
   tls:
     caSecret: embed-tls
     caSecretKey: ca.crt
     domain: ""
+    # WHO THIS SERVICE SAYS IT IS WHEN IT DIALS embed. Empty: turning `enabled`
+    # on encrypts the hop and presents no identity.
+    clientCertSecret: ""
+    clientCertSecretKey: tls.crt
+    clientKeySecretKey: tls.key
 
 # THE WORKER'S CYCLE. `intervalSeconds` is the time between cycles, rendered
 # as EMBEDDING_INTERVAL_SECONDS with the embed hop; the binary has no default.

@@ -378,6 +378,12 @@ spec:
             - name: EMBED_TLS_CA_FILE
               value: /var/run/config/embed-ca/ca.pem
             {{- end }}
+            {{- if and (and (kindIs "map" .Values.embed) .Values.embed.host (kindIs "map" .Values.embed.tls) .Values.embed.tls.enabled) .Values.embed.tls.clientCertSecret }}
+            - name: EMBED_TLS_CLIENT_CERT_FILE
+              value: /var/run/secrets/embed-client-cert/client.crt
+            - name: EMBED_TLS_CLIENT_KEY_FILE
+              value: /var/run/secrets/embed-client-cert/client.key
+            {{- end }}
             {{- if and (kindIs "map" .Values.embed) .Values.embed.host (kindIs "map" .Values.embed.tls) .Values.embed.tls.domain }}
             - name: EMBED_TLS_DOMAIN
               value: {{ .Values.embed.tls.domain | quote }}
@@ -648,6 +654,11 @@ spec:
               mountPath: /var/run/config/embed-ca
               readOnly: true
             {{- end }}
+            {{- if and (and (kindIs "map" .Values.embed) .Values.embed.host (kindIs "map" .Values.embed.tls) .Values.embed.tls.enabled) .Values.embed.tls.clientCertSecret }}
+            - name: embed-client-cert
+              mountPath: /var/run/secrets/embed-client-cert
+              readOnly: true
+            {{- end }}
             {{- if and (kindIs "map" .Values.sealKey) .Values.sealKey.secretName }}
             # A DIRECTORY MOUNT, never subPath: the ADR-0523 watch must see a
             # replaced Secret. Mounted into memory only (ADR-1703 QQ13).
@@ -780,6 +791,18 @@ spec:
             items:
               - key: {{ required "embed.tls.caSecretKey names the key inside embed.tls.caSecret that holds the CA bundle and must be set whenever embed.tls.enabled is; see the chart's values.yaml" .Values.embed.tls.caSecretKey | quote }}
                 path: ca.pem
+        {{- end }}
+        {{- if and (and (kindIs "map" .Values.embed) .Values.embed.host (kindIs "map" .Values.embed.tls) .Values.embed.tls.enabled) .Values.embed.tls.clientCertSecret }}
+        # The same shape as `queue-client-cert` above (M19).
+        - name: embed-client-cert
+          secret:
+            secretName: {{ .Values.embed.tls.clientCertSecret }}
+            optional: true
+            items:
+              - key: {{ required "embed.tls.clientCertSecretKey names the key inside embed.tls.clientCertSecret that holds the client certificate and must be set whenever embed.tls.clientCertSecret is; see the chart's values.yaml" .Values.embed.tls.clientCertSecretKey | quote }}
+                path: client.crt
+              - key: {{ required "embed.tls.clientKeySecretKey names the key inside embed.tls.clientCertSecret that holds the client private key and must be set whenever embed.tls.clientCertSecret is; see the chart's values.yaml" .Values.embed.tls.clientKeySecretKey | quote }}
+                path: client.key
         {{- end }}
         {{- if and (kindIs "map" .Values.sealKey) .Values.sealKey.secretName }}
         # THE SEALING KEY (queue QU7). The whole Secret: `current` and, after
