@@ -19,11 +19,27 @@
 //!   unchanged. recall resolved the names once (ADR-1799), so `tag` is never
 //!   called. The deprecated string `require_tags` is ignored, as recall.proto
 //!   says;
-//! - `query_embedding` is ignored: memory has only the BM25 arm until M20, and
-//!   the answer is not partial for it;
 //! - each hit becomes a `Candidate`: the memory id as `urn`, the snippet, the
-//!   BM25 score as `provider_score` with `SCORE_KIND_BM25` (ADR-1638), the
-//!   provider name `memory`, and the stored tag ids unchanged (ADR-1665).
+//!   score as `provider_score` with the hit's `score_kind` (MO7 (a); an
+//!   older memory-db's `SCORE_KIND_UNSPECIFIED` is `SCORE_KIND_BM25`,
+//!   ADR-1638), the provider name `memory`, and the stored tag ids unchanged
+//!   (ADR-1665).
+//!
+//! **THE VECTOR ARM** (M20; recall.proto `SearchRequest` field 7; ADR-1664,
+//! ADR-1820). The embedding worker shares what it last saw from `embed`
+//! (`embedding::Space`):
+//!
+//! - an empty `query_embedding` goes as an empty one, with no checkpoint, and
+//!   the answer is not partial: no vector arm runs, so it drops nothing;
+//! - `query_embedding` with the checkpoint the worker last saw goes to
+//!   memory-db with that checkpoint, and memory-db fuses both arms. While a
+//!   re-embed may be in progress (some rows on another checkpoint), the
+//!   answer is partial: the vector arm cannot see those rows (ADR-1820
+//!   point 4, yaadgaar #1156);
+//! - `query_embedding` with any other checkpoint, or with none, or while the
+//!   worker has seen none (it is off, or `embed` has not answered yet), is
+//!   not used: memory-db gets an empty one and the BM25 arm answers alone,
+//!   partial.
 //!
 //! **THE ONE REFUSAL TURNED INTO AN ANSWER.** memory-db answering
 //! `DEADLINE_EXCEEDED`, or the bound cutting the call, is OK with no
@@ -40,6 +56,7 @@ use yadgar_lifecycle::serve_tls::caller_common_name;
 use yadgar_telemetry::observe::Call;
 use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
 
+use crate::embedding::Seen;
 use crate::pb::yadgar::memory::v1 as db;
 use crate::pb::yadgar::recall::v1::retrieval_provider_service_server::RetrievalProviderService;
 use crate::pb::yadgar::recall::v1::{Candidate, ScoreKind, SearchRequest, SearchResponse};
@@ -60,28 +77,49 @@ pub const PARTIAL: &str = "yadgar_memory_search_partial_total";
 /// negative value goes through so memory-db refuses it as before.
 const LIMIT_MAX: i32 = 50;
 
-/// The `SearchMemories` request a `Search` sends.
-fn search_memories(req: SearchRequest) -> db::SearchMemoriesRequest {
-    db::SearchMemoriesRequest {
+/// The `SearchMemories` request a `Search` sends, and whether the answer is
+/// partial for the vector arm (see the module comment). `seen` is what the
+/// embedding worker last saw; `None` when no worker runs.
+fn search_memories(req: SearchRequest, seen: Option<Seen>) -> (db::SearchMemoriesRequest, bool) {
+    let (query_embedding, query_embedding_checkpoint_sha256, partial) =
+        if req.query_embedding.is_empty() {
+            (Vec::new(), String::new(), false)
+        } else {
+            match seen {
+                Some(Seen {
+                    checkpoint: Some(current),
+                    reembedding,
+                }) if current == req.query_embedding_checkpoint_sha256 => {
+                    (req.query_embedding, current, reembedding)
+                }
+                _ => (Vec::new(), String::new(), true),
+            }
+        };
+    let sent = db::SearchMemoriesRequest {
         scope: req.scope,
         query_text: req.query_text,
         limit: req.limit.min(LIMIT_MAX),
         exclude_ids: req.exclude_urns,
         require_tags: req.require_tag_sets,
-        // The vector arm is M20's: until then memory sends no query vector,
-        // so memory-db runs its BM25 arm alone.
-        query_embedding: Vec::new(),
-        query_embedding_checkpoint_sha256: String::new(),
-    }
+        query_embedding,
+        query_embedding_checkpoint_sha256,
+    };
+    (sent, partial)
 }
 
 /// One hit as recall's candidate.
 fn candidate(hit: db::MemoryHit) -> Candidate {
+    // The hit's kind as sent, except an older memory-db's unset kind, which
+    // is BM25 (memory.proto `MemoryHit.score_kind`).
+    let score_kind = match hit.score_kind {
+        0 => ScoreKind::Bm25.into(),
+        kind => kind,
+    };
     Candidate {
         urn: hit.id,
         snippet: hit.snippet,
         provider_score: hit.score,
-        score_kind: ScoreKind::Bm25.into(),
+        score_kind,
         provider: PROVIDER.to_string(),
         attributes: Default::default(),
         tags: hit.tags,
@@ -104,17 +142,26 @@ impl RetrievalProviderService for Memory {
         let call = Call::start(SERVICE, "Search", Kind::Read, tel_scope(req.scope.as_ref()));
         observed(call, candidates, async move {
             refuse("Search", WRITE_CALLER, caller.as_deref())?;
-            let sent = search_memories(req);
+            let (sent, partial) = search_memories(req, self.space.as_ref().map(|s| s.seen()));
             let answer = self
                 .db(deadline, "SearchMemories", sent, |mut c, r| async move {
                     c.search_memories(r).await
                 })
                 .await;
             match answer {
-                Ok(found) => Ok(SearchResponse {
-                    candidates: found.hits.into_iter().map(candidate).collect(),
-                    partial: false,
-                }),
+                Ok(found) => {
+                    if partial {
+                        tracing::warn!(
+                            "the query's embedding checkpoint is not the one every row is on; \
+                             answering partial"
+                        );
+                        metrics::counter!(PARTIAL).increment(1);
+                    }
+                    Ok(SearchResponse {
+                        candidates: found.hits.into_iter().map(candidate).collect(),
+                        partial,
+                    })
+                }
                 Err(status) if status.code() == Code::DeadlineExceeded => {
                     tracing::warn!("memory-db ran out of time; answering partial");
                     metrics::counter!(PARTIAL).increment(1);

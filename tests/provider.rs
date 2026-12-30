@@ -1,5 +1,5 @@
 //! The retrieval provider: `RetrievalProviderService.Search` over memory-db's
-//! `SearchMemories` (plans/the-memory-module.md, M12).
+//! `SearchMemories` (plans/the-memory-module.md, M12, and M20's vector arm).
 //!
 //! The REAL handler runs over the fake `memory-db` and the D51 `TagStub`, both
 //! on loopback. Each test names the M12 criterion it holds.
@@ -8,10 +8,12 @@ mod support;
 
 use std::time::Duration;
 
-use support::fake_db::{channel, loopback, port_of, rig, secret_scan, Rig, CEILING};
+use support::fake_db::{channel, loopback, port_of, rig, secret_scan, FakeDb, Rig, CEILING};
+use support::fake_embed::{self, EmbedStub};
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
 use tonic::{Code, Request};
+use yadgar_memory::embedding::Worker;
 use yadgar_memory::pb::yadgar::common::v1 as common;
 use yadgar_memory::pb::yadgar::memory::v1 as db;
 use yadgar_memory::pb::yadgar::memoryapi::v1 as api;
@@ -125,28 +127,267 @@ async fn a_hits_tag_ids_reach_the_candidate_unchanged() {
     assert_eq!(answer.candidates[0].tags, ["T1", "T2"]);
 }
 
-/// M12 criterion 2: a non-empty `query_embedding` is ignored; the answer is the
-/// BM25 arm only, and `partial` is false.
-#[tokio::test]
-async fn a_query_embedding_is_ignored_and_the_answer_is_not_partial() {
-    let Rig { memory, db, .. } = rig().await;
-    db.search_answers(vec![hit("yadgar:memory:a", "s", 1.0, &[])]);
-    let request = recall::SearchRequest {
-        query_embedding: vec![0.1, 0.2, 0.3],
-        query_embedding_checkpoint_sha256: "ab".repeat(32),
-        ..borrow()
-    };
+/// The checkpoints the M20 tests use.
+const C1: &str = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1";
+const C2: &str = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2";
 
-    let answer = memory
+/// The query vector `Q`.
+fn q() -> Vec<f32> {
+    vec![0.1, 0.2, 0.3]
+}
+
+/// `borrow()` with `Q` and `checkpoint`.
+fn with_vector(checkpoint: &str) -> recall::SearchRequest {
+    recall::SearchRequest {
+        query_embedding: q(),
+        query_embedding_checkpoint_sha256: checkpoint.into(),
+        ..borrow()
+    }
+}
+
+/// A hit of this `score_kind`.
+fn hit_of_kind(id: &str, kind: recall::ScoreKind) -> db::MemoryHit {
+    db::MemoryHit {
+        score_kind: kind.into(),
+        ..hit(id, "s", 1.0, &[])
+    }
+}
+
+/// The provider and the REAL embedding worker over one fake memory-db, with
+/// `EmbedStub` answering `checkpoint`. The worker shares what it saw with the
+/// provider (`Memory::with_space`); no cycle has run yet.
+struct Vectors {
+    memory: Memory,
+    db: FakeDb,
+    embed: EmbedStub,
+    worker: Worker,
+}
+
+async fn vectors(checkpoint: &str) -> Vectors {
+    let Rig { memory, db, .. } = rig().await;
+    let embed = EmbedStub::answering(checkpoint, "m");
+    let db_port = support::fake_db::serve(db.clone()).await.port();
+    let embed_port = fake_embed::serve(embed.clone()).await;
+    let worker = Worker::new(
+        channel(db_port).await,
+        CEILING,
+        channel(embed_port).await,
+        CEILING,
+    );
+    let memory = memory.with_space(worker.space());
+    Vectors {
+        memory,
+        db,
+        embed,
+        worker,
+    }
+}
+
+/// [`vectors`] after one idle cycle: the worker has seen `checkpoint` and
+/// every row (none) is embedded under it.
+async fn caught_up(checkpoint: &str) -> Vectors {
+    let mut v = vectors(checkpoint).await;
+    let cycle = v.worker.cycle().await;
+    assert!(!cycle.failed, "{cycle:?}");
+    v
+}
+
+async fn search(memory: &Memory, request: recall::SearchRequest) -> recall::SearchResponse {
+    memory
         .search(Request::new(request))
         .await
         .expect("a search")
-        .into_inner();
+        .into_inner()
+}
 
-    assert_eq!(db.searches().len(), 1, "the BM25 arm only");
-    assert_eq!(answer.candidates.len(), 1);
-    assert_eq!(answer.candidates[0].score_kind(), recall::ScoreKind::Bm25);
+/// M20 criterion 1: `Search` with `Q` and `C2`, the checkpoint the worker
+/// last saw, calls `SearchMemories` with `Q` and `C2`, and each
+/// `Candidate.score_kind` is its hit's `score_kind` (`SCORE_KIND_UNSPECIFIED`
+/// from an older memory-db read as `SCORE_KIND_BM25`).
+#[tokio::test]
+async fn a_matching_checkpoint_sends_the_vector_and_keeps_each_score_kind() {
+    let v = caught_up(C2).await;
+    v.db.search_answers(vec![
+        hit_of_kind("yadgar:memory:a", recall::ScoreKind::Hybrid),
+        hit_of_kind("yadgar:memory:b", recall::ScoreKind::Cosine),
+        hit_of_kind("yadgar:memory:c", recall::ScoreKind::Bm25),
+        hit_of_kind("yadgar:memory:d", recall::ScoreKind::Unspecified),
+    ]);
+
+    let answer = search(&v.memory, with_vector(C2)).await;
+
+    let sent = v.db.searches();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].query_embedding, q());
+    assert_eq!(sent[0].query_embedding_checkpoint_sha256, C2);
+    let kinds: Vec<_> = answer.candidates.iter().map(|c| c.score_kind()).collect();
+    assert_eq!(
+        kinds,
+        [
+            recall::ScoreKind::Hybrid,
+            recall::ScoreKind::Cosine,
+            recall::ScoreKind::Bm25,
+            recall::ScoreKind::Bm25,
+        ]
+    );
     assert!(!answer.partial);
+}
+
+/// M20 criterion 2: `Search` with `Q` and a checkpoint other than the one
+/// the worker last saw from `embed` calls `SearchMemories` with an empty
+/// `query_embedding` (and an empty checkpoint), and answers `partial = true`
+/// with the BM25 arm's candidates (recall.proto, field 7).
+#[tokio::test]
+async fn another_checkpoint_drops_the_vector_and_answers_partial() {
+    let v = caught_up(C1).await;
+    v.db.search_answers(vec![hit("yadgar:memory:a", "s", 1.0, &[])]);
+
+    let answer = search(&v.memory, with_vector(C2)).await;
+
+    let sent = v.db.searches();
+    assert!(sent[0].query_embedding.is_empty(), "{:?}", sent[0]);
+    assert!(sent[0].query_embedding_checkpoint_sha256.is_empty());
+    assert_eq!(answer.candidates.len(), 1, "the BM25 arm still answers");
+    assert!(answer.partial);
+}
+
+/// M20 criterion 2, decided under ADR-1804: a `Memory` with no embedding
+/// worker (no `embed.host`, ADR-1851 step 1) has seen no checkpoint, so no
+/// query checkpoint matches it: the vector is dropped and the answer is
+/// partial.
+#[tokio::test]
+async fn no_worker_means_no_checkpoint_matches() {
+    let Rig { memory, db, .. } = rig().await;
+
+    let answer = search(&memory, with_vector(C2)).await;
+
+    assert!(db.searches()[0].query_embedding.is_empty());
+    assert!(db.searches()[0]
+        .query_embedding_checkpoint_sha256
+        .is_empty());
+    assert!(answer.partial);
+}
+
+/// M20 criterion 2: a worker that has not yet heard from `embed` has seen no
+/// checkpoint either.
+#[tokio::test]
+async fn a_worker_that_has_not_heard_from_embed_matches_no_checkpoint() {
+    let v = vectors(C2).await;
+
+    let answer = search(&v.memory, with_vector(C2)).await;
+
+    assert!(v.db.searches()[0].query_embedding.is_empty());
+    assert!(answer.partial);
+}
+
+/// M20 criterion 3: `Search` with an empty `query_embedding` calls
+/// `SearchMemories` with an empty one and answers `partial = false`, also
+/// while a re-embed is in progress (the vector arm does not run, so it drops
+/// nothing).
+#[tokio::test]
+async fn an_empty_query_embedding_is_never_partial() {
+    let mut v = caught_up(C1).await;
+    let id = v.db.seed_work("borrow");
+    v.db.embedded_under(&id, C1);
+    v.embed.switch_to(C2);
+    assert!(!v.worker.cycle().await.failed, "the cycle that sees C2");
+
+    let answer = search(&v.memory, borrow()).await;
+
+    assert!(v.db.searches()[0].query_embedding.is_empty());
+    assert!(v.db.searches()[0]
+        .query_embedding_checkpoint_sha256
+        .is_empty());
+    assert!(!answer.partial);
+}
+
+/// M20 criterion 4 (ADR-1820 point 4, yaadgaar #1156): a re-embed in
+/// progress, so that some rows carry `C1` while the model's checkpoint is
+/// `C2`, makes `Search` answer `partial = true` even when the query carries
+/// `C2`; the vector still goes to memory-db for the rows already on `C2`.
+/// The second fixture, once every row is on `C2`, answers `partial = false`.
+#[tokio::test]
+async fn a_reembed_in_progress_is_partial_until_every_row_is_current() {
+    let mut v = caught_up(C1).await;
+    let a = v.db.seed_work("borrow a");
+    let b = v.db.seed_work("borrow b");
+    let c = v.db.seed_work("borrow c");
+    for id in [&a, &b] {
+        v.db.embedded_under(id, C1);
+    }
+    v.db.embedded_under(&c, C2);
+    v.embed.switch_to(C2);
+    assert!(
+        !v.worker.cycle().await.failed,
+        "the idle cycle that sees C2"
+    );
+
+    let mixed = search(&v.memory, with_vector(C2)).await;
+
+    assert_eq!(v.db.searches()[0].query_embedding, q());
+    assert_eq!(v.db.searches()[0].query_embedding_checkpoint_sha256, C2);
+    assert!(mixed.partial, "rows a and b still carry C1");
+
+    let cycle = v.worker.cycle().await;
+    assert_eq!(cycle.written, 2, "{cycle:?}");
+    for id in [&a, &b, &c] {
+        assert_eq!(v.db.embedding_of(id).expect("a vector").checkpoint, C2);
+    }
+
+    let current = search(&v.memory, with_vector(C2)).await;
+
+    assert!(!current.partial, "every row is on C2");
+}
+
+/// M20 criterion 4, the boot case (decided under ADR-1804): a worker that
+/// boots after a model change cannot tell what its first work list holds, so
+/// the answer stays partial until a cycle has embedded all of it. Here every
+/// `SetEmbedding` fails, so the rows stay on `C1`.
+#[tokio::test]
+async fn a_worker_booting_into_old_vectors_answers_partial() {
+    let mut v = vectors(C2).await;
+    let a = v.db.seed_work("borrow a");
+    v.db.embedded_under(&a, C1);
+    v.db.fail("SetEmbedding", Code::Unavailable, "memory-db is restarting");
+    v.worker.cycle().await;
+    assert_eq!(
+        v.db.embedding_of(&a).expect("the old vector").checkpoint,
+        C1
+    );
+
+    let answer = search(&v.memory, with_vector(C2)).await;
+
+    assert!(answer.partial);
+}
+
+/// M20 criterion 4's edge: a row written after the worker caught up has no
+/// vector yet. It is not a re-embed (ADR-1639: a memory with no vector is
+/// tolerated, and BM25 finds it), so the answer stays `partial = false`.
+#[tokio::test]
+async fn a_new_row_with_no_vector_is_not_partial() {
+    let v = caught_up(C2).await;
+    v.db.seed_work("borrow, not embedded yet");
+
+    let answer = search(&v.memory, with_vector(C2)).await;
+
+    assert!(!answer.partial);
+}
+
+/// M20 criterion 5 (ADR-1639): a memory with no vector that matches
+/// `query_text` is a BM25 hit, and it is returned as a `Candidate` when the
+/// query carries a vector.
+#[tokio::test]
+async fn a_memory_with_no_vector_is_still_a_candidate() {
+    let v = caught_up(C2).await;
+    let id = v.db.seed_work("borrow, not embedded yet");
+    v.db.search_answers(vec![hit_of_kind(&id, recall::ScoreKind::Bm25)]);
+
+    let answer = search(&v.memory, with_vector(C2)).await;
+
+    assert!(v.db.embedding_of(&id).is_none(), "no vector");
+    assert_eq!(answer.candidates.len(), 1);
+    assert_eq!(answer.candidates[0].urn, id);
+    assert_eq!(answer.candidates[0].score_kind(), recall::ScoreKind::Bm25);
 }
 
 /// M12 criterion 3, in proto v7.0.0's shape (ADR-1799): each `TagIdSet` of

@@ -331,6 +331,9 @@ pub struct Memory {
     /// is unset (ADR-1851 step 1): `SubmitMemory` and `ApplyQueuedWrite` then
     /// answer `UNAVAILABLE`, so nothing is queued or applied unsealed.
     seal: Option<std::sync::Arc<seal::SealKeys>>,
+    /// What the embedding worker last saw (M20). `None` while no worker runs
+    /// (no `embed.host`, ADR-1851 step 1): no query checkpoint then matches.
+    pub(crate) space: Option<crate::embedding::Space>,
 }
 
 impl Memory {
@@ -351,7 +354,15 @@ impl Memory {
             scan,
             queue: None,
             seal: None,
+            space: None,
         }
+    }
+
+    /// `memory` reading the embedding worker's [`crate::embedding::Space`],
+    /// so `Search` can check a query's checkpoint (M20).
+    pub fn with_space(mut self, space: crate::embedding::Space) -> Self {
+        self.space = Some(space);
+        self
     }
 
     /// Send one request to `memory-db`.
