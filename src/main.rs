@@ -284,14 +284,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     let memory = producer.attach(memory).await?;
 
-    match embedding {
-        Some(config) => boot::spawn_embedding(config, db_channel_for_worker, db_ceiling).await?,
-        None => tracing::warn!(
-            chart_key = "embed.host",
-            "no embed hop is configured: the embedding worker is off and memories are found \
-             by BM25 alone until it is (ADR-1851 step 1)"
-        ),
-    }
+    let memory =
+        boot::spawn_embedding(embedding, db_channel_for_worker, db_ceiling, memory).await?;
 
     boot::serve_until_drained(server, tls, memory, watch_inputs, schedule).await
 }

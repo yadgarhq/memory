@@ -269,11 +269,25 @@ impl Producer {
 /// Dial `embed` and spawn the embedding worker (M19) beside the server. The
 /// dial is lazy (ADR-0532): an `embed` that is not up yet fails cycles, which
 /// count on `yadgar_memory_embed_failed_total`, and never the boot or a write.
+///
+/// Returns `memory` reading the worker's [`embedding::Space`], so `Search`
+/// can check a query's checkpoint (M20). With no `embed` hop configured
+/// (`None`, ADR-1851 step 1) there is no worker and `memory` comes back
+/// unchanged: no query checkpoint then matches, and the vector arm stays off.
 pub async fn spawn_embedding(
-    config: embedding::Config,
+    config: Option<embedding::Config>,
     db: tonic::transport::Channel,
     db_ceiling: std::time::Duration,
-) -> Result<(), String> {
+    memory: Memory,
+) -> Result<Memory, String> {
+    let Some(config) = config else {
+        tracing::warn!(
+            chart_key = "embed.host",
+            "no embed hop is configured: the embedding worker is off and memories are found \
+             by BM25 alone until it is (ADR-1851 step 1)"
+        );
+        return Ok(memory);
+    };
     let channel = upstream::connect(config.host(), config.port(), config.tls(), config.ceiling())
         .await
         .map_err(|e| refusal(&e))?;
@@ -284,8 +298,9 @@ pub async fn spawn_embedding(
         "the embedding worker is on"
     );
     let worker = embedding::Worker::new(db, db_ceiling, channel, config.ceiling());
+    let memory = memory.with_space(worker.space());
     tokio::spawn(worker.run(config.interval()));
-    Ok(())
+    Ok(memory)
 }
 
 async fn bind(addr: SocketAddr) -> Result<tokio::net::TcpListener, String> {
