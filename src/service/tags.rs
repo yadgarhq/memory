@@ -8,11 +8,19 @@
 //! status and memory-db is not called (ADR-1644). A write with no tags makes no
 //! tag call.
 //!
-//! **A READ NAMES, AND FAILS OPEN.** A read whose records carry tags makes one
-//! `BatchGetTags` with the distinct stored ids of every record in the
-//! response, and returns tag's rows beside the records. When that call fails
-//! with any status, the read still answers OK, with the ids, no rows, and the
-//! warning `TAG_NAMES_UNAVAILABLE: <code>`.
+//! **A READ NAMES, AND FAILS OPEN.** A read whose records carry tags takes the
+//! distinct stored ids of every record in the response and sends them to
+//! `BatchGetTags` in chunks of at most [`TAG_MAX_IDS`], in order, one call at
+//! a time: `ceil(n/500)` calls (D9). It returns tag's rows beside the records,
+//! the chunks' rows joined in chunk order. When a call fails with any status,
+//! the read still answers OK, with the ids, no rows (rows from earlier chunks
+//! are dropped), and the warning `TAG_NAMES_UNAVAILABLE: <code>`. No later
+//! chunk is sent.
+//!
+//! **ONE DEADLINE.** Every chunk uses the caller's one `Deadline`, an absolute
+//! point. Each call is bounded by the lesser of tag's ceiling and the time the
+//! caller has left (ADR-1019), so the chunks together never outlast the
+//! caller. The ceiling applies to each call, not to the sum.
 
 use std::collections::HashSet;
 
@@ -27,6 +35,10 @@ use crate::pb::yadgar::tagapi::v1 as api;
 
 /// The warning a read carries when its tag names could not be fetched.
 pub const TAG_NAMES_UNAVAILABLE: &str = "TAG_NAMES_UNAVAILABLE";
+
+/// The most ids one `BatchGetTags` takes: `tag.proto` says "1-500 ids", and
+/// tag answers more with `INVALID_ARGUMENT`.
+pub const TAG_MAX_IDS: usize = 500; // ADR-0569-EXCEPTION(CB): contract bound, not a knob — tag.proto states it.
 
 /// What a write stores and what it answers.
 #[derive(Debug, Default)]
@@ -122,21 +134,30 @@ impl Memory {
         if ids.is_empty() {
             return Named::default();
         }
-        let request = api::BatchGetTagsRequest { scope, ids };
-        match self
-            .tag(deadline, "BatchGetTags", request, |mut c, r| async move {
-                c.batch_get_tags(r).await
-            })
-            .await
-        {
-            Ok(answer) => Named {
-                tag_rows: answer.tags,
-                warnings: Vec::new(),
-            },
-            Err(status) => Named {
-                tag_rows: Vec::new(),
-                warnings: vec![unavailable(&status)],
-            },
+        let mut tag_rows = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(TAG_MAX_IDS) {
+            let request = api::BatchGetTagsRequest {
+                scope: scope.clone(),
+                ids: chunk.to_vec(),
+            };
+            match self
+                .tag(deadline, "BatchGetTags", request, |mut c, r| async move {
+                    c.batch_get_tags(r).await
+                })
+                .await
+            {
+                Ok(answer) => tag_rows.extend(answer.tags),
+                Err(status) => {
+                    return Named {
+                        tag_rows: Vec::new(),
+                        warnings: vec![unavailable(&status)],
+                    }
+                }
+            }
+        }
+        Named {
+            tag_rows,
+            warnings: Vec::new(),
         }
     }
 }

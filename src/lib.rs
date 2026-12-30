@@ -8,7 +8,7 @@
 //! What `memory` adds in front of `memory-db` is the tag flow (D51,
 //! ADR-1796): every tagged write resolves its names through `tag` first and
 //! stores the returned ids, and every read maps the stored ids back to names
-//! with one `BatchGetTags`, failing open (ADR-1799). It also makes the few
+//! with `BatchGetTags` (one call per 500 ids), failing open (ADR-1799). It also makes the few
 //! refusals the plan gives the logic tier (`service`), and runs the shared
 //! secret scan on every write before any upstream call (`scan`, M23). Every
 //! other answer, and every refusal `memory-db` or `tag` makes, reaches the

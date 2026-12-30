@@ -22,6 +22,10 @@ use yadgar_memory::pb::yadgar::tagapi::v1::tag_service_server::{TagService, TagS
 struct State {
     delay: Duration,
     resolve: Option<Vec<ResolvedTag>>,
+    /// The ids each `BatchGetTags` carried, in arrival order.
+    batches: Vec<Vec<String>>,
+    /// The 1-based `BatchGetTags` call that answers `UNAVAILABLE`.
+    fail_batch: Option<usize>,
     /// Each call's RPC, its scope, and the time its `grpc-timeout` gave.
     calls: Vec<(&'static str, Option<Scope>, Option<Duration>)>,
 }
@@ -45,6 +49,17 @@ impl FakeTag {
     pub fn resolve_with(self, rows: Vec<ResolvedTag>) -> Self {
         self.state().resolve = Some(rows);
         self
+    }
+
+    /// Answer the `n`th `BatchGetTags` (counted from 1) with `UNAVAILABLE`.
+    pub fn fail_batch_call(self, n: usize) -> Self {
+        self.state().fail_batch = Some(n);
+        self
+    }
+
+    /// The ids each `BatchGetTags` carried, in arrival order.
+    pub fn batch_ids(&self) -> Vec<Vec<String>> {
+        self.state().batches.clone()
     }
 
     /// Every call so far: its RPC, scope and `grpc-timeout`.
@@ -113,9 +128,16 @@ impl TagService for FakeTag {
     ) -> Result<Response<api::BatchGetTagsResponse>, Status> {
         let delay = self.record("BatchGetTags", &request, request.get_ref().scope.clone());
         tokio::time::sleep(delay).await;
-        let tags = request
-            .into_inner()
-            .ids
+        let ids = request.into_inner().ids;
+        let failing = {
+            let mut state = self.state();
+            state.batches.push(ids.clone());
+            state.fail_batch == Some(state.batches.len())
+        };
+        if failing {
+            return Err(Status::unavailable("the fake tag fails this batch"));
+        }
+        let tags = ids
             .into_iter()
             .map(|id| Tag {
                 meta: Some(Meta {
