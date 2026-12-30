@@ -45,6 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .compile_protos(
             &[
                 "proto/yadgar/common/v1/common.proto",
+                "proto/yadgar/embed/v1/embed.proto",
                 "proto/yadgar/memory/v1/memory.proto",
                 "proto/yadgar/memoryapi/v1/memoryapi.proto",
                 // queue QU7: a CLIENT of QueueService (EnqueueWrite) and a

@@ -96,6 +96,44 @@
       "required": ["requestTimeoutSeconds"],
       "additionalProperties": false
     },
+    "embed": {
+      "properties": {
+        "host": {},
+        "port": {},
+        "requestTimeoutSeconds": {
+          "type": "integer",
+          "minimum": 14,
+          "maximum": 59
+        },
+        "tls": {
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "caSecret": {},
+            "caSecretKey": {},
+            "domain": {},
+            "clientCertSecret": {},
+            "clientCertSecretKey": {},
+            "clientKeySecretKey": {}
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": ["requestTimeoutSeconds"],
+      "additionalProperties": false
+    },
+    "embedding": {
+      "properties": {
+        "intervalSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600
+        }
+      },
+      "required": ["intervalSeconds"],
+      "additionalProperties": false
+    },
     "sealKey": {
       "properties": {
         "secretName": {}

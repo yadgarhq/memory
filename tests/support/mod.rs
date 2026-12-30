@@ -33,6 +33,7 @@
 /// The fake `memory-db` and the rig that wires the real handlers to it and
 /// to the D51 `TagStub`.
 pub mod fake_db;
+pub mod fake_embed;
 pub mod fake_queue;
 /// A scripted `TagService`: delays, chosen answers, recorded deadlines.
 pub mod fake_tag;

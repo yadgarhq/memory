@@ -371,4 +371,18 @@ impl MemoryDbService for HeldHandler {
     ) -> Result<Response<db::ListHeatTargetsResponse>, Status> {
         unused("ListHeatTargets")
     }
+
+    async fn list_embedding_work(
+        &self,
+        _: Request<db::ListEmbeddingWorkRequest>,
+    ) -> Result<Response<db::ListEmbeddingWorkResponse>, Status> {
+        unused("ListEmbeddingWork")
+    }
+
+    async fn set_embedding(
+        &self,
+        _: Request<db::SetEmbeddingRequest>,
+    ) -> Result<Response<db::SetEmbeddingResponse>, Status> {
+        unused("SetEmbedding")
+    }
 }

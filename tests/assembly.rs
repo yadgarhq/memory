@@ -278,7 +278,7 @@ fn a_verifying_listener_watches_its_client_ca_and_off_does_not() {
     for mode in ["optional", "required"] {
         let listener = listener_with(&mount, mode, Some("ca.pem"));
         assert_eq!(
-            rotate::watch_set(Some(&listener), None, None, None, None, &config).watched(),
+            rotate::watch_set(Some(&listener), None, None, None, None, None, &config).watched(),
             vec![
                 mount.path("tls.pem").as_path(),
                 mount.path("tls-key.pem").as_path(),
@@ -291,7 +291,7 @@ fn a_verifying_listener_watches_its_client_ca_and_off_does_not() {
 
     let off = listener_with(&mount, "off", Some("ca.pem"));
     assert_eq!(
-        rotate::watch_set(Some(&off), None, None, None, None, &config).watched(),
+        rotate::watch_set(Some(&off), None, None, None, None, None, &config).watched(),
         vec![
             mount.path("tls.pem").as_path(),
             mount.path("tls-key.pem").as_path(),
@@ -347,6 +347,7 @@ fn the_watch_set_holds_every_file_this_deployment_configured() {
             Some(&upstream_tls(upstream::TAG, &tag_mount)),
             None,
             None,
+            None,
             &config
         )
         .watched(),
@@ -384,6 +385,7 @@ fn each_certificate_is_reported_as_the_one_it_is() {
         None,
         None,
         None,
+        None,
         &config,
     );
 
@@ -410,14 +412,23 @@ fn each_configured_half_contributes_on_its_own() {
     let config = configuration("tlsRotation:\n  pollSeconds: 17\n  splayMaxSeconds: 941\n");
 
     assert_eq!(
-        rotate::watch_set(None, None, None, None, None, &config).watched(),
+        rotate::watch_set(None, None, None, None, None, None, &config).watched(),
         vec![config.path()],
         "with neither TLS setting configured, the mounted configuration document is the \
          only thing watched — it is unconditional, unlike the TLS material either side of it"
     );
 
     assert_eq!(
-        rotate::watch_set(Some(&listener_tls(&mount)), None, None, None, None, &config).watched(),
+        rotate::watch_set(
+            Some(&listener_tls(&mount)),
+            None,
+            None,
+            None,
+            None,
+            None,
+            &config
+        )
+        .watched(),
         vec![
             mount.path("tls.pem").as_path(),
             mount.path("tls-key.pem").as_path(),
@@ -442,7 +453,7 @@ fn each_configured_half_contributes_on_its_own() {
     .expect("a complete configuration")
     .expect("the flag is set");
     assert_eq!(
-        rotate::watch_set(None, Some(&server_only), None, None, None, &config).watched(),
+        rotate::watch_set(None, Some(&server_only), None, None, None, None, &config).watched(),
         vec![mount.path("ca.pem").as_path(), config.path()],
         "an encrypted hop with no identity watches the bundle, the mounted document, and \
          nothing else"
@@ -452,6 +463,7 @@ fn each_configured_half_contributes_on_its_own() {
         rotate::watch_set(
             None,
             Some(&upstream_tls(upstream::MEMORY_DB, &mount)),
+            None,
             None,
             None,
             None,
@@ -475,6 +487,7 @@ fn each_configured_half_contributes_on_its_own() {
             None,
             None,
             Some(&upstream_tls(upstream::TAG, &mount)),
+            None,
             None,
             None,
             &config
@@ -508,6 +521,7 @@ fn the_gauge_names_this_service_and_each_certificate_it_holds() {
         rotate::watch_set(
             Some(&listener_tls(&mount)),
             Some(&upstream_tls(upstream::MEMORY_DB, &mount)),
+            None,
             None,
             None,
             None,
@@ -597,6 +611,7 @@ fn the_unreadable_gauge_carries_this_service_and_is_published_at_zero_too() {
     let inputs = rotate::watch_set(
         Some(&listener_tls(&mount)),
         Some(&upstream_tls(upstream::MEMORY_DB, &mount)),
+        None,
         None,
         None,
         None,
@@ -767,6 +782,7 @@ fn the_queue_hop_and_the_sealing_keys_are_watched() {
             None,
             None,
             Some(&upstream_tls(upstream::QUEUE, &mount)),
+            None,
             Some(&keys),
             &config
         )
@@ -781,4 +797,33 @@ fn the_queue_hop_and_the_sealing_keys_are_watched() {
         ],
     );
     let _ = std::fs::remove_dir_all(&keys_dir);
+}
+
+/// M19: THE embed HOP'S TLS FILES JOIN THE WATCH SET (ADR-0523). The worker
+/// dials `embed` with its own CA bundle and client leaf, so a rotated leaf
+/// must end the process like every other hop's. Dropping `embed` from
+/// `watch_set` turns this red.
+#[test]
+fn the_embed_hop_is_watched() {
+    let mount = Mount::new(&generation("memory"));
+    let config = configuration("tlsRotation:\n  pollSeconds: 17\n  splayMaxSeconds: 941\n");
+
+    assert_eq!(
+        rotate::watch_set(
+            None,
+            None,
+            None,
+            None,
+            Some(&upstream_tls(upstream::EMBED, &mount)),
+            None,
+            &config
+        )
+        .watched(),
+        vec![
+            mount.path("ca.pem").as_path(),
+            mount.path("client.pem").as_path(),
+            mount.path("client-key.pem").as_path(),
+            config.path(),
+        ],
+    );
 }

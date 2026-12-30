@@ -1,0 +1,74 @@
+// The text embedding service. recall calls it once per query, and only for a
+// provider registered with wantsEmbedding (ADR-1664). The same service embeds
+// the documents a provider stores (ADR-1639). The service has one model at a
+// time; the caller reads the model and its checkpoint from each answer.
+//
+// REFUSALS: every refusal below is INVALID_ARGUMENT unless a line says
+// otherwise. A call that finds no inference permit before its deadline is
+// DEADLINE_EXCEEDED.
+//
+// No rpc here writes, so D8 (expect_version) and D9 (Idempotency) have no
+// subject: embed stores no record and the same request always gives the same
+// answer.
+syntax = "proto3";
+
+package yadgar.embed.v1;
+
+import "yadgar/common/v1/common.proto";
+
+enum EmbedKind {
+  // Refused: a request with this kind is INVALID_ARGUMENT.
+  EMBED_KIND_UNSPECIFIED = 0;
+  // The text is a search query. A model that needs a query prefix gets it.
+  EMBED_KIND_QUERY = 1;
+  // The text is a stored document. A model that needs a document prefix gets
+  // it.
+  EMBED_KIND_DOCUMENT = 2;
+}
+
+message EmbedRequest {
+  // Required: an absent Scope is INVALID_ARGUMENT. embed reads no record and
+  // makes no access check; the Scope travels for telemetry.
+  yadgar.common.v1.Scope scope = 1;
+  // Required: EMBED_KIND_UNSPECIFIED is INVALID_ARGUMENT.
+  EmbedKind kind = 2;
+  // 1 to 64 texts, none empty; no text, an empty text or more than 64 texts is
+  // INVALID_ARGUMENT.
+  repeated string texts = 3;
+}
+
+message Embedding {
+  // L2-normalised. The length is EmbedResponse.dimensions.
+  repeated float values = 1;
+  // True when the text exceeded the model's sequence limit and embed cut it.
+  bool truncated = 2;
+}
+
+message EmbedResponse {
+  // One per text, in request order.
+  repeated Embedding embeddings = 1;
+  // The model that made the vectors, for example
+  // "sentence-transformers/all-MiniLM-L6-v2", the model the R0 measurement
+  // chose (ADR-1875). The model stays swappable by chart value (ADR-1820), so
+  // a caller must not assume a name.
+  string model = 2;
+  // The identity of the vector space, as lowercase hex SHA-256 (ADR-1890).
+  // With no model override set (chart values model.queryPrompt,
+  // model.documentPrompt, model.maxSeqLength), it is the SHA-256 of the model
+  // manifest: one line "<sha256 of the file>  <path relative to the model
+  // directory>" for each file the loader reads, sorted by path, joined with
+  // "\n". With any override set, it is the SHA-256 of the bytes of that
+  // manifest digest (the lowercase hex text), one "\n" byte, then the
+  // canonical overrides JSON. Two pods whose vectors differ never report one
+  // value. A caller compares this value, not the model name, to decide whether
+  // two vectors can be compared (ADR-1664). A stored vector whose checkpoint
+  // differs is stale (M20).
+  string checkpoint_sha256 = 3;
+  // The length of every vector in embeddings. The model sets it, so no caller
+  // hard-codes it.
+  uint32 dimensions = 4;
+}
+
+service EmbedService {
+  rpc Embed(EmbedRequest) returns (EmbedResponse);
+}

@@ -237,6 +237,38 @@ queue:
     clientCertSecretKey: tls.crt
     clientKeySecretKey: tls.key
 
+# THE embed HOP AND THE EMBEDDING WORKER (M19; ADR-1639, ADR-1718). The
+# worker embeds each memory's content through `embed` `Embed` (DOCUMENT) and
+# stores the vector with memory-db `SetEmbedding`. No write calls `embed`.
+#
+# `host` AND `port` HAVE NO DEFAULT, AND ARE NOT YET REQUIRED (ADR-1851 step
+# 1). The parent chart deploys no `embed` yet, so a default would render a
+# dial with no callee. The whole EMBED_* block and EMBEDDING_INTERVAL_SECONDS
+# render only when `host` is set: `embed` and 50051 in a deployment that runs
+# embed, whose own `networkPolicy.clients` must list `memory` (P8). Unset,
+# memory boots with the worker off and a memory is found by BM25 alone. A
+# later release makes both required.
+embed:
+  # A CEILING on each Embed call (ADR-1019), values 14, schema 14-59. The
+  # worker runs outside any tool call, so this ceiling binds alone.
+  requestTimeoutSeconds: 14
+  # The TRANSPORT to embed, the same shape as `queue.tls`. `enabled` is NOT
+  # schema-required yet (ADR-1851 step 1); unset renders `EMBED_TLS_ENABLED=0`.
+  tls:
+    caSecret: embed-tls
+    caSecretKey: ca.crt
+    domain: ""
+    clientCertSecret: ""
+    clientCertSecretKey: tls.crt
+    clientKeySecretKey: tls.key
+
+# THE WORKER'S CYCLE. `intervalSeconds` is the time between cycles, rendered
+# as EMBEDDING_INTERVAL_SECONDS with the embed hop; the binary has no default.
+# Schema-required, 1-3600. A cycle that fills a page and makes progress runs
+# the next at once, so a backlog or a model change drains faster than this.
+embedding:
+  intervalSeconds: 30
+
 # THE SEALING KEY (queue QU7; ADR-1703 QQ13; plans/the-queue-module.md, "The
 # seal"). `secretName` names a Secret mounted into THIS pod only, at
 # `/var/run/secrets/seal-key`, rendered as `MEMORY_SEAL_KEY_DIR`. It holds the

@@ -68,6 +68,10 @@ fn search_memories(req: SearchRequest) -> db::SearchMemoriesRequest {
         limit: req.limit.min(LIMIT_MAX),
         exclude_ids: req.exclude_urns,
         require_tags: req.require_tag_sets,
+        // The vector arm is M20's: until then memory sends no query vector,
+        // so memory-db runs its BM25 arm alone.
+        query_embedding: Vec::new(),
+        query_embedding_checkpoint_sha256: String::new(),
     }
 }
 
