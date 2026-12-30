@@ -24,8 +24,8 @@
 //     version mismatch answers written = false, not FAILED_PRECONDITION.
 //   - Reads (GetMemory, BatchGetMemories, ListMemories, SearchMemories) refuse a Scope whose
 //     owner_reads_own_record states no value with INVALID_ARGUMENT, as
-//     yadgar.common.v1.Scope states. ListHeatTargets, ListEmbeddingWork and
-//     SetEmbedding do not use Scope as reach; their own comments state their
+//     yadgar.common.v1.Scope states. ListHeatTargets, ListEmbeddingWork,
+//     SetEmbedding, ListGraphOutbox and AckGraphOutbox do not use Scope as reach; their own comments state their
 //     rules.
 //   - Read reach: the D12 ladder, ADR-0522's owner arm, and the PROJECT arm
 //     (ADR-1672): a PROJECT-visible memory is readable inside
@@ -271,6 +271,20 @@ message MemoryHit {
 message SearchMemoriesResponse {
   // Best score first, ties by id ascending.
   repeated MemoryHit hits = 1;
+  // True when the request carried a non-empty query_embedding and at least
+  // one record in the read set has a non-null embedding_checkpoint_sha256
+  // other than query_embedding_checkpoint_sha256. The vector arm drops such
+  // records, so the hits may be incomplete. False when query_embedding is
+  // empty, even when query_embedding_checkpoint_sha256 is set: the lexical
+  // arm alone never sets it. False when every embedded record in the read set
+  // carries the query's checkpoint. A record with no vector at all (a null
+  // embedding_checkpoint_sha256) is not stale.
+  // The read set is every record the search could return before ranking and
+  // the limit: live, unexpired, in the caller's read reach, not named in
+  // exclude_ids, and holding the tag ids require_tags names. Hits are not the
+  // read set: a stale record ranked below limit counts, and so does one whose
+  // content does not match query_text.
+  bool stale_vectors = 2;
 }
 
 // One verb. Owner-only, soft (D26). No unshare, no remove-from-view. No verb
@@ -300,11 +314,23 @@ message DeleteMemoryResponse {}
 //   - A non-finite delta (NaN or an infinity) is INVALID_ARGUMENT.
 //   - A result that is not finite is INVALID_ARGUMENT, and nothing is stored.
 //   - heat is not clamped at 0: a negative result is stored.
+//   - A result that underflows is stored as 0 and is not refused. PostgreSQL's
+//     float8 multiply raises 22003 when a product of two non-zero values rounds
+//     to 0. memory-db stores the IEEE 754 result instead, which is 0 there. A
+//     negative zero is stored as positive zero. Without this, heat at decay
+//     0.5 with delta 0 reaches the smallest subnormal after about 1075
+//     nights, and every later call would fail.
 //   - A seeded memory refuses AdjustHeat (ADR-1708): once memory-db stores an
 //     origin, AdjustHeat on a seeded memory is FAILED_PRECONDITION with no
 //     reason token.
-// Precedence: reach first. A seeded memory that is missing, soft-deleted,
-// expired or out of reach answers NOT_FOUND, never FAILED_PRECONDITION.
+// Precedence: the input checks first. Scope, id, key, decay and delta are
+// checked before any row is read, so each INVALID_ARGUMENT answers whether or
+// not the memory exists, leaks nothing about it and costs no database read.
+// Then reach: a seeded memory that is missing, soft-deleted, expired or out of
+// reach answers NOT_FOUND, never FAILED_PRECONDITION. "Reach first" ranks
+// reach above the seeded refusal and the non-finite-result refusal only. It
+// does not rank reach above the input checks. This is not the order the
+// refusals are listed in.
 // The payload the key covers: id, decay and delta.
 message AdjustHeatRequest {
   // A replay is promised only within the replay window; memory-db prunes
@@ -450,6 +476,89 @@ message SetEmbeddingResponse {
   bool written = 1;
 }
 
+// What a graph outbox row asks the memory module to do (MO8 (c), #1127).
+enum GraphOutboxKind {
+  GRAPH_OUTBOX_KIND_UNSPECIFIED = 0;
+  // A create, or an update whose mask holds content or tags.
+  GRAPH_OUTBOX_KIND_INDEX = 1;
+  // A delete.
+  GRAPH_OUTBOX_KIND_FORGET = 2;
+}
+
+// ListGraphOutbox returns the graph outbox rows no one has acknowledged yet
+// (MO8 (c), #1127). memory-db writes one row in the same transaction as each
+// create, each update whose mask holds content or tags, and each delete. The
+// memory module drains the rows, enqueues the graph job, then calls
+// AckGraphOutbox.
+//
+//   - Scope is telemetry only. memory-db reads no field of it for reach. It
+//     does not refuse a Scope that states no owner_reads_own_record, and a
+//     Scope that names no user still returns the rows of every owner,
+//     PRIVATE rows included (MO16).
+//   - Every unacked row of every owner is listed. A read: it writes nothing.
+//   - Order: keyset on (memory_id, version), ascending. Two rows of one memory
+//     come in version order.
+//   - page_size: 0 gives 500. Above 1,000 gives 1,000. A negative value is
+//     INVALID_ARGUMENT.
+//   - A page_token memory-db did not issue is INVALID_ARGUMENT.
+//   - Byte budget (erratum, #1446): a page holds the longest key-ordered
+//     prefix of rows whose encoded response fits 4,194,304 bytes. A page can
+//     hold fewer than page_size rows. A single row over the budget comes back
+//     alone, with a next_page_token, so a drain never stalls.
+//   - Only memory calls it. memory-db admits it from the client certificate
+//     name of memory only (MO16 (a)). Any other name, or no name, is
+//     PERMISSION_DENIED and no row is read.
+message ListGraphOutboxRequest {
+  yadgar.common.v1.Scope scope = 1; // telemetry only; no reach (MO16)
+  int32 page_size = 2;
+  string page_token = 3;
+}
+// One unacked outbox row. It carries the snapshot at the version the write
+// committed (#1127 Q1 (a)), so the memory module never reads the memory back.
+message GraphOutboxRow {
+  string memory_id = 1;
+  // The version the write committed. For a FORGET row, the version the
+  // delete wrote.
+  uint64 version = 2;
+  GraphOutboxKind kind = 3;
+  // The memory's Meta as stored at version. Set on every row.
+  yadgar.common.v1.Meta meta = 4;
+  // The content stored at version. Set on INDEX rows only.
+  string content = 5;
+  // The tag ids stored at version (ADR-1796). Set on INDEX rows only.
+  repeated string tags = 6;
+  // When the write committed this row.
+  google.protobuf.Timestamp created_at = 7;
+}
+message ListGraphOutboxResponse {
+  // Keyset order on (memory_id, version).
+  repeated GraphOutboxRow rows = 1;
+  // Empty on the last page.
+  string next_page_token = 2;
+}
+
+message OutboxKey {
+  string memory_id = 1;
+  uint64 version = 2;
+}
+// AckGraphOutbox deletes acknowledged graph outbox rows (MO8 (c), #1127).
+//
+//   - Scope is telemetry only, as on ListGraphOutbox (MO16).
+//   - keys: 0 to 1,000. More than 1,000 is INVALID_ARGUMENT.
+//   - A key with a version of 0 is INVALID_ARGUMENT.
+//   - On INVALID_ARGUMENT, no row is deleted.
+//   - Each key names one row, and memory-db deletes it. A key with no row is
+//     OK: an ack is idempotent, and another replica may have acked it.
+//   - No Idempotency: a repeat converges.
+//   - Only memory calls it. memory-db admits it from the client certificate
+//     name of memory only (MO16 (a)). Any other name, or no name, is
+//     PERMISSION_DENIED and no row is deleted.
+message AckGraphOutboxRequest {
+  yadgar.common.v1.Scope scope = 1; // telemetry only; no reach (MO16)
+  repeated OutboxKey keys = 2;
+}
+message AckGraphOutboxResponse {}
+
 // Coarse, domain-shaped, one call per business operation and per transaction
 // (D5). No generic query, no exposed begin/commit.
 service MemoryDbService {
@@ -482,4 +591,11 @@ service MemoryDbService {
   // not change. Every rule is on SetEmbeddingRequest. Only memory calls it.
   // yadgar.memoryapi.v1.MemoryService gains neither embedding verb.
   rpc SetEmbedding(SetEmbeddingRequest) returns (SetEmbeddingResponse);
+  // The graph outbox rows no one has acked yet, for the memory module's graph
+  // drain (MO8 (c)). Every rule is on ListGraphOutboxRequest. Only memory calls
+  // it. A read: it writes nothing.
+  rpc ListGraphOutbox(ListGraphOutboxRequest) returns (ListGraphOutboxResponse);
+  // Deletes the named outbox rows. Every rule is on AckGraphOutboxRequest. Only
+  // memory calls it. yadgar.memoryapi.v1.MemoryService gains neither outbox verb.
+  rpc AckGraphOutbox(AckGraphOutboxRequest) returns (AckGraphOutboxResponse);
 }

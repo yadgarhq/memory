@@ -385,4 +385,18 @@ impl MemoryDbService for HeldHandler {
     ) -> Result<Response<db::SetEmbeddingResponse>, Status> {
         unused("SetEmbedding")
     }
+
+    async fn list_graph_outbox(
+        &self,
+        _: Request<db::ListGraphOutboxRequest>,
+    ) -> Result<Response<db::ListGraphOutboxResponse>, Status> {
+        unused("ListGraphOutbox")
+    }
+
+    async fn ack_graph_outbox(
+        &self,
+        _: Request<db::AckGraphOutboxRequest>,
+    ) -> Result<Response<db::AckGraphOutboxResponse>, Status> {
+        unused("AckGraphOutbox")
+    }
 }

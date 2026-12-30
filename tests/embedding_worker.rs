@@ -15,7 +15,7 @@ use support::tls::{pki, TempPem};
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::{Certificate, Identity, Server, ServerTlsConfig};
 use tonic::{Code, Request};
-use yadgar_memory::embedding::{Worker, FAILED, MAX_BATCH_BYTES, MAX_BATCH_TEXTS};
+use yadgar_memory::embedding::{Seen, Worker, FAILED, MAX_BATCH_BYTES, MAX_BATCH_TEXTS};
 use yadgar_memory::pb::yadgar::common::v1 as common;
 use yadgar_memory::pb::yadgar::embed::v1::EmbedKind;
 use yadgar_memory::pb::yadgar::memory::v1::memory_db_service_server::MemoryDbServiceServer;
@@ -186,6 +186,39 @@ async fn a_model_change_re_embeds_every_row_stored_under_the_old_checkpoint() {
         assert_eq!(db.embedding_of(id).unwrap().checkpoint, C2, "{id}");
     }
     assert_eq!(worker.checkpoint(), Some(C2));
+}
+
+/// M32 criterion 5 (yaadgaar #1440, ADR-1896): the `Space` the worker shares
+/// with `Search` holds the last-seen checkpoint and nothing else. Across a
+/// checkpoint change, and with rows still on the old checkpoint, it holds
+/// only the new checkpoint: no re-embed flag (memory-db's `stale_vectors`
+/// replaces it).
+#[tokio::test]
+async fn the_space_holds_only_the_last_seen_checkpoint() {
+    let db = FakeDb::default();
+    let stub = EmbedStub::answering(C1, MODEL);
+    let id = db.seed_work("a");
+    let mut worker = worker_over(&db, &stub).await;
+    assert!(!worker.cycle().await.failed);
+    assert_eq!(
+        worker.space().seen(),
+        Seen {
+            checkpoint: Some(C1.into())
+        }
+    );
+
+    stub.switch_to(C2);
+    db.fail("SetEmbedding", Code::Unavailable, "memory-db is restarting");
+    worker.cycle().await;
+    worker.cycle().await;
+
+    assert_eq!(db.embedding_of(&id).unwrap().checkpoint, C1, "still old");
+    assert_eq!(
+        worker.space().seen(),
+        Seen {
+            checkpoint: Some(C2.into())
+        }
+    );
 }
 
 /// Given `SetEmbedding` answering `written = false`, then the worker moves on

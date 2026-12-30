@@ -217,9 +217,16 @@ message RemoveMemoryResponse {}
 // upstream call.
 //
 // Precedence: the caller gate first. A caller other than `heat-caller` gets
-// PERMISSION_DENIED before any other check, an empty key included. Then
-// reach: a seeded memory that is missing, deleted, expired or out of reach
-// answers NOT_FOUND, never FAILED_PRECONDITION.
+// PERMISSION_DENIED before any other check, an empty key included. Then the
+// input checks, before any row is read: an empty key, a decay outside [0, 1]
+// or NaN, a non-finite delta. Each is INVALID_ARGUMENT whether or not the
+// memory exists. Then reach: a seeded memory that is missing, deleted,
+// expired or out of reach answers NOT_FOUND, never FAILED_PRECONDITION.
+// "Reach first" ranks reach above the seeded refusal and the non-finite-result
+// refusal only.
+//
+// A result that underflows is stored as 0 and is not refused (memory/v1
+// AdjustHeatRequest); a negative zero is stored as positive zero.
 //
 // A seeded memory refuses AdjustHeat: once memory-db stores an origin, the
 // answer is FAILED_PRECONDITION with no reason token (ADR-1708). Every other

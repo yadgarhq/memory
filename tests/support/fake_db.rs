@@ -71,6 +71,8 @@ struct State {
     list: Option<(Vec<db::MemorySummary>, String)>,
     /// What `SearchMemories` answers (M12): the hits, passed through as given.
     hits: Vec<db::MemoryHit>,
+    /// What `SearchMemories` answers as `stale_vectors` (M32), set by the test.
+    stale_vectors: bool,
     /// When set, `SearchMemories` records the request and then never answers.
     hold_search: bool,
     /// When set, `AdjustHeat` records the request and then never answers.
@@ -195,6 +197,11 @@ impl FakeDb {
     /// Make `SearchMemories` answer these hits.
     pub fn search_answers(&self, hits: Vec<db::MemoryHit>) {
         self.state().hits = hits;
+    }
+
+    /// Make `SearchMemories` answer `stale_vectors` as given (M32).
+    pub fn search_stale(&self, stale_vectors: bool) {
+        self.state().stale_vectors = stale_vectors;
     }
 
     /// Make `SearchMemories` hold: it records the request and never answers,
@@ -564,8 +571,11 @@ impl MemoryDbService for FakeDb {
         if self.state().hold_search {
             std::future::pending::<()>().await;
         }
-        let hits = self.state().hits.clone();
-        Ok(Response::new(db::SearchMemoriesResponse { hits }))
+        let state = self.state();
+        Ok(Response::new(db::SearchMemoriesResponse {
+            hits: state.hits.clone(),
+            stale_vectors: state.stale_vectors,
+        }))
     }
 
     /// `heat = heat * decay + delta` on the stored row, as memory-db's one
@@ -680,6 +690,22 @@ impl MemoryDbService for FakeDb {
             );
         }
         Ok(Response::new(db::SetEmbeddingResponse { written }))
+    }
+
+    /// Not used by `memory` until M22.
+    async fn list_graph_outbox(
+        &self,
+        _: Request<db::ListGraphOutboxRequest>,
+    ) -> Result<Response<db::ListGraphOutboxResponse>, Status> {
+        Err(Status::unimplemented("ListGraphOutbox"))
+    }
+
+    /// Not used by `memory` until M22.
+    async fn ack_graph_outbox(
+        &self,
+        _: Request<db::AckGraphOutboxRequest>,
+    ) -> Result<Response<db::AckGraphOutboxResponse>, Status> {
+        Err(Status::unimplemented("AckGraphOutbox"))
     }
 }
 
