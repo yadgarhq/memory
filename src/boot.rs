@@ -19,6 +19,7 @@ use std::net::SocketAddr;
 
 use tonic::transport::Server;
 use yadgar_lifecycle::{drain_within, shutdown, Drain, DRAIN_BUDGET};
+use yadgar_memory::embedding;
 use yadgar_memory::rotate::{self, Inputs, Schedule};
 use yadgar_memory::serve::{ClientAuth, ServerTls};
 use yadgar_memory::service::seal::{SealKeys, KEY_CHART_KEY, KEY_DIR_VARIABLE};
@@ -265,6 +266,28 @@ impl Producer {
 /// task only ACCEPTS on this listener. A bind failure (the address held by
 /// another process) is named here, with the wording the server's own error used
 /// to carry.
+/// Dial `embed` and spawn the embedding worker (M19) beside the server. The
+/// dial is lazy (ADR-0532): an `embed` that is not up yet fails cycles, which
+/// count on `yadgar_memory_embed_failed_total`, and never the boot or a write.
+pub async fn spawn_embedding(
+    config: embedding::Config,
+    db: tonic::transport::Channel,
+    db_ceiling: std::time::Duration,
+) -> Result<(), String> {
+    let channel = upstream::connect(config.host(), config.port(), config.tls(), config.ceiling())
+        .await
+        .map_err(|e| refusal(&e))?;
+    tracing::info!(
+        embed_tls = config.tls().is_some(),
+        embed_ceiling_secs = config.ceiling().as_secs(),
+        interval_secs = config.interval().as_secs(),
+        "the embedding worker is on"
+    );
+    let worker = embedding::Worker::new(db, db_ceiling, channel, config.ceiling());
+    tokio::spawn(worker.run(config.interval()));
+    Ok(())
+}
+
 async fn bind(addr: SocketAddr) -> Result<tokio::net::TcpListener, String> {
     tokio::net::TcpListener::bind(addr).await.map_err(|e| {
         format!(

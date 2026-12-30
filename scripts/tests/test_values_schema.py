@@ -110,12 +110,27 @@ OPEN_VALUES_PATHS = ("resources", "rollingUpdate")
 # named refusal a bare `off` needs — YAML reads it as `false` (coordinator
 # convention item 1). BOOLEAN_SWITCHES is the typed subset.
 REQUIRED_NO_DEFAULT = ("tls.enabled", "memoryDb.tls.enabled", "tag.tls.enabled", "tls.clientAuth")
-BOOLEAN_SWITCHES = ("tls.enabled", "memoryDb.tls.enabled", "tag.tls.enabled", "queue.tls.enabled")
+BOOLEAN_SWITCHES = (
+    "tls.enabled",
+    "memoryDb.tls.enabled",
+    "tag.tls.enabled",
+    "queue.tls.enabled",
+    "embed.tls.enabled",
+)
 
 # QUEUE QU7, ADR-1851 STEP 1: keys with no default that are NOT yet required.
 # The parent chart sets them first; a later release moves them into
 # REQUIRED_NO_DEFAULT. Declared in the schema, absent from `values.yaml`.
-PENDING_REQUIRED = ("queue.host", "queue.port", "queue.tls.enabled", "sealKey.secretName")
+# M19 adds the embed hop's three, the same shape as the queue hop's.
+PENDING_REQUIRED = (
+    "queue.host",
+    "queue.port",
+    "queue.tls.enabled",
+    "sealKey.secretName",
+    "embed.host",
+    "embed.port",
+    "embed.tls.enabled",
+)
 
 # THE TYPED, BOUNDED, REQUIRED LEAVES THAT DO SHIP A DEFAULT. Each is
 # `type: integer` with a `minimum` and `maximum`, and its parent lists it under
@@ -141,6 +156,10 @@ REQUIRED_BOUNDED_INTEGER = {
     # queue QU7: the queue hop's ceiling, values 14, schema 14-59 (the queue
     # plan, "Request bounds").
     "queue.requestTimeoutSeconds": (14, 59),
+    # M19: the embedding worker's hop to embed, values 14, schema 14-59
+    # ("Request bounds"), and the cycle interval, values 30, schema 1-3600.
+    "embed.requestTimeoutSeconds": (14, 59),
+    "embedding.intervalSeconds": (1, 3600),
     "server.limits.maxConcurrentStreams": (1, 10000),
     "server.limits.keepaliveIntervalSeconds": (1, 3600),
     "server.limits.keepaliveTimeoutSeconds": (1, 600),

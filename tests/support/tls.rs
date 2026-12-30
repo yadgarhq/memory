@@ -19,14 +19,16 @@ use yadgar_memory::service::{self, Memory};
 pub struct Pki {
     ca: CertifiedIssuer<'static, KeyPair>,
     pub ca_pem: String,
-    cert_pem: String,
-    key_pem: String,
+    pub cert_pem: String,
+    pub key_pem: String,
 }
 
 /// A client leaf, PEM.
 pub struct Leaf {
     pub cert_pem: String,
     pub key_pem: String,
+    /// The leaf as a peer receives it in the handshake.
+    pub cert_der: Vec<u8>,
 }
 
 pub const SERVED_NAME: &str = "localhost";
@@ -68,15 +70,16 @@ impl Pki {
         Leaf {
             cert_pem: cert.pem(),
             key_pem: key.serialize_pem(),
+            cert_der: cert.der().to_vec(),
         }
     }
 }
 
 /// A PEM on disk that deletes itself: `ServerTls` takes paths (D80).
-pub struct TempPem(PathBuf);
+pub struct TempPem(pub PathBuf);
 
 impl TempPem {
-    fn with(contents: &str) -> Self {
+    pub fn with(contents: &str) -> Self {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
             "yadgar-memory-heat-{}-{}.pem",
