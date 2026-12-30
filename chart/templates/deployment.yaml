@@ -227,6 +227,19 @@ spec:
             - name: QUEUE_REQUEST_TIMEOUT_SECONDS
               value: {{ .Values.queue.requestTimeoutSeconds | quote }}
             {{- end }}
+            {{- if and (kindIs "map" .Values.embed) .Values.embed.host }}
+            # THE embed HOP AND THE EMBEDDING WORKER (M19; ADR-1639). Rendered
+            # only when `embed.host` is set (ADR-1851 step 1); once one is set
+            # the binary requires the other EMBED_* and the interval (ADR-0569).
+            - name: EMBED_HOST
+              value: {{ .Values.embed.host | quote }}
+            - name: EMBED_PORT
+              value: {{ .Values.embed.port | int64 | quote }}
+            - name: EMBED_REQUEST_TIMEOUT_SECONDS
+              value: {{ .Values.embed.requestTimeoutSeconds | quote }}
+            - name: EMBEDDING_INTERVAL_SECONDS
+              value: {{ .Values.embedding.intervalSeconds | int64 | quote }}
+            {{- end }}
             {{- if and (kindIs "map" .Values.sealKey) .Values.sealKey.secretName }}
             # THE SEALING KEY (ADR-1703 QQ13). Rendered only when
             # `sealKey.secretName` is set (ADR-1851 step 1); unset, memory
@@ -353,6 +366,21 @@ spec:
             {{- if and (kindIs "map" .Values.queue) (kindIs "map" .Values.queue.tls) .Values.queue.tls.domain }}
             - name: QUEUE_TLS_DOMAIN
               value: {{ .Values.queue.tls.domain | quote }}
+            {{- end }}
+            {{- if and (kindIs "map" .Values.embed) .Values.embed.host }}
+            # THE HOP TO embed (M19), the same shape as QUEUE_TLS_*, and only
+            # with EMBED_HOST. `embed.tls.enabled` unset renders "0" until a
+            # later release makes it required (ADR-1851).
+            - name: EMBED_TLS_ENABLED
+              value: {{ ternary "1" "0" (not (not (and (kindIs "map" .Values.embed) .Values.embed.host (kindIs "map" .Values.embed.tls) .Values.embed.tls.enabled))) | quote }}
+            {{- end }}
+            {{- if (and (kindIs "map" .Values.embed) .Values.embed.host (kindIs "map" .Values.embed.tls) .Values.embed.tls.enabled) }}
+            - name: EMBED_TLS_CA_FILE
+              value: /var/run/config/embed-ca/ca.pem
+            {{- end }}
+            {{- if and (kindIs "map" .Values.embed) .Values.embed.host (kindIs "map" .Values.embed.tls) .Values.embed.tls.domain }}
+            - name: EMBED_TLS_DOMAIN
+              value: {{ .Values.embed.tls.domain | quote }}
             {{- end }}
             # THE OTHER DIRECTION: what a caller reaching THIS service gets.
             #
@@ -615,6 +643,11 @@ spec:
               mountPath: /var/run/secrets/queue-client-cert
               readOnly: true
             {{- end }}
+            {{- if (and (kindIs "map" .Values.embed) .Values.embed.host (kindIs "map" .Values.embed.tls) .Values.embed.tls.enabled) }}
+            - name: embed-ca
+              mountPath: /var/run/config/embed-ca
+              readOnly: true
+            {{- end }}
             {{- if and (kindIs "map" .Values.sealKey) .Values.sealKey.secretName }}
             # A DIRECTORY MOUNT, never subPath: the ADR-0523 watch must see a
             # replaced Secret. Mounted into memory only (ADR-1703 QQ13).
@@ -737,6 +770,16 @@ spec:
                 path: client.crt
               - key: {{ required "queue.tls.clientKeySecretKey names the key inside queue.tls.clientCertSecret that holds the client private key and must be set whenever queue.tls.clientCertSecret is; see the chart's values.yaml" .Values.queue.tls.clientKeySecretKey | quote }}
                 path: client.key
+        {{- end }}
+        {{- if (and (kindIs "map" .Values.embed) .Values.embed.host (kindIs "map" .Values.embed.tls) .Values.embed.tls.enabled) }}
+        # The same shape as `queue-ca` above (M19).
+        - name: embed-ca
+          secret:
+            secretName: {{ required "embed.tls.caSecret holds the CA bundle embed is verified against and must be set whenever embed.tls.enabled is; see the chart's values.yaml" .Values.embed.tls.caSecret }}
+            optional: true
+            items:
+              - key: {{ required "embed.tls.caSecretKey names the key inside embed.tls.caSecret that holds the CA bundle and must be set whenever embed.tls.enabled is; see the chart's values.yaml" .Values.embed.tls.caSecretKey | quote }}
+                path: ca.pem
         {{- end }}
         {{- if and (kindIs "map" .Values.sealKey) .Values.sealKey.secretName }}
         # THE SEALING KEY (queue QU7). The whole Secret: `current` and, after

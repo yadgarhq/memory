@@ -17,9 +17,16 @@
 //     older AdjustHeat claims. The window is the memory module's, and its
 //     length is not stated here. A repeated AdjustHeat key after its claim
 //     is pruned moves heat again.
+//     A SECOND EXCEPTION, SetEmbedding (ADR-1639): it carries no Idempotency
+//     and no expect_version (D8). It writes only when the row's version
+//     equals for_version, and it does not change version, so a repeat with
+//     the same payload writes the same values again and converges. A
+//     version mismatch answers written = false, not FAILED_PRECONDITION.
 //   - Reads (GetMemory, BatchGetMemories, ListMemories, SearchMemories) refuse a Scope whose
 //     owner_reads_own_record states no value with INVALID_ARGUMENT, as
-//     yadgar.common.v1.Scope states.
+//     yadgar.common.v1.Scope states. ListHeatTargets, ListEmbeddingWork and
+//     SetEmbedding do not use Scope as reach; their own comments state their
+//     rules.
 //   - Read reach: the D12 ladder, ADR-0522's owner arm, and the PROJECT arm
 //     (ADR-1672): a PROJECT-visible memory is readable inside
 //     Scope.project_id (equality, not the read set). The PROJECT arm applies
@@ -36,6 +43,7 @@ package yadgar.memory.v1;
 import "google/protobuf/field_mask.proto";
 import "google/protobuf/timestamp.proto";
 import "yadgar/common/v1/common.proto";
+import "yadgar/recall/v1/recall.proto";
 import "yadgar/tag/v1/tag.proto";
 
 message Memory {
@@ -91,8 +99,10 @@ message MemorySummary {
 
 // REFUSALS (ADR-1621), each INVALID_ARGUMENT naming the field:
 //   - A non-empty Meta field this comment does not name as ignored or read:
-//     project_id, owner_user_id, created_by, updated_by, deleted_at or
-//     derived_from. memory-db assigns them.
+//     project_id, owner_user_id, created_by, updated_by or deleted_at.
+//     memory-db assigns them.
+//   - A meta.derived_from entry that contains a NUL character. The other
+//     entries are stored as given, in order (see below).
 //   - A non-zero heat or stability. memory-db stores heat 1.0 and
 //     stability 0.0.
 //   - The team rule: TEAM needs a meta.team_id that is one of
@@ -100,12 +110,15 @@ message MemorySummary {
 //   - An anchor_reason over 1,024 bytes. anchor_reason is meaningful only
 //     with is_anchor and is not refused without it.
 // The payload the key covers: content, tags (in order), source_path,
-// provenance_agent, is_anchor, anchor_reason, valid_until, meta.visibility
-// and meta.team_id.
+// provenance_agent, is_anchor, anchor_reason, valid_until, meta.visibility,
+// meta.team_id and meta.derived_from (in order).
 message CreateMemoryRequest {
   yadgar.common.v1.Idempotency idempotency = 1;
   yadgar.common.v1.Scope scope = 2;
   // meta.id, version, created_at and updated_at are ignored on input.
+  // meta.derived_from is read (D26 lineage): memory-db stores it in the order
+  // given, and every read of the memory returns it in that order. UpdateMemory
+  // never changes it, because derived_from is not an allowed update path.
   // meta.visibility and meta.team_id are read. VISIBILITY_UNSPECIFIED stores
   // PROJECT in an org project (ProjectKind ORG), and PRIVATE in an owned
   // project (yadgar.project.v1.ProjectKind PRIVATE or LOCAL, ADR-1781) or
@@ -147,6 +160,8 @@ message UpdateMemoryRequest {
   // Allowed paths: content, tags, source_path, provenance_agent, is_anchor,
   // anchor_reason, valid_until, heat, stability. Any other path, or an empty
   // mask, is INVALID_ARGUMENT. A masked optional field left unset clears it.
+  // content clears the stored embedding, its checkpoint and its model (the
+  // row returns to ListEmbeddingWork); no other path touches them.
   // Every successful update adds 1 to version.
   google.protobuf.FieldMask update_mask = 6;
 }
@@ -215,16 +230,42 @@ message SearchMemoriesRequest {
   // call: recall resolves names once (ADR-1799). At most 32 sets, else
   // INVALID_ARGUMENT. A set with no ids matches nothing.
   repeated yadgar.tag.v1.TagIdSet require_tags = 5;
+  // The query vector from embed (ADR-1664). Empty: only the BM25 arm runs.
+  // Set: the vector arm also runs, by cosine distance, over the rows whose
+  // stored embedding_checkpoint_sha256 equals query_embedding_checkpoint_sha256;
+  // a row embedded under another checkpoint, or not embedded, is never a
+  // vector-arm hit. The arms fuse in memory-db by reciprocal rank fusion
+  // (MO7 (a)). query_text stays required: the BM25 arm always runs.
+  //   - A length other than memory-db's vector column width: the vector arm
+  //     does not run and the BM25 arm answers alone. It is not refused, so a
+  //     model change with a new width never fails a search.
+  //   - A non-finite value (NaN or an infinity) is INVALID_ARGUMENT.
+  repeated float query_embedding = 6;
+  // Lowercase hex SHA-256 of the embed model manifest that made
+  // query_embedding (yadgar.embed.v1.EmbedResponse.checkpoint_sha256).
+  // Empty while query_embedding is set is INVALID_ARGUMENT. Set while
+  // query_embedding is empty is ignored.
+  string query_embedding_checkpoint_sha256 = 7;
 }
 
 message MemoryHit {
   string id = 1;
   // The longest UTF-8 prefix of content of at most 1,024 bytes.
   string snippet = 2;
-  // BM25 from pg_textsearch (ADR-1638). Always > 0, higher is better.
+  // Higher is better; its meaning follows score_kind. SCORE_KIND_BM25: BM25
+  // from pg_textsearch (ADR-1638), always > 0. SCORE_KIND_COSINE and
+  // SCORE_KIND_HYBRID: the reciprocal rank fusion value of the arms that
+  // found the hit (MO7 (a)), always > 0. Not comparable across kinds or
+  // across providers.
   double score = 3;
   // The record's stored tag ids (ADR-1796), never names (ADR-1665).
   repeated string tags = 4;
+  // Which arm found the hit (MO7 (a)): SCORE_KIND_BM25 for the BM25 arm only,
+  // SCORE_KIND_COSINE for the vector arm only, SCORE_KIND_HYBRID for both.
+  // recall's enum, not a local one: one set of kinds end to end. A memory-db
+  // built before the vector arm leaves it SCORE_KIND_UNSPECIFIED; read that
+  // as SCORE_KIND_BM25.
+  yadgar.recall.v1.ScoreKind score_kind = 5;
 }
 
 message SearchMemoriesResponse {
@@ -319,6 +360,96 @@ message ListHeatTargetsResponse {
   string next_page_token = 2; // empty on the last page
 }
 
+// ListEmbeddingWork lists the memories that need an embedding under the
+// configured model (ADR-1639, MO5 (a)): every live row with no embedding, and
+// every live row embedded under a checkpoint other than checkpoint_sha256. One
+// query covers new rows and a model change. It is a read: it writes nothing,
+// heat included. It is not one of the Reads in the file header, because it
+// does not use Scope as reach.
+//
+//   - Scope is telemetry only. memory-db reads no field of it for reach. It
+//     does not refuse a Scope that states no owner_reads_own_record, and a
+//     Scope that names no user still returns the rows of every owner,
+//     PRIVATE rows included (MO16 (a)).
+//   - Live rows only: a soft-deleted memory and a memory whose valid_until has
+//     passed are not returned (ADR-1637).
+//   - Order: id ascending (UUIDv7, so creation order). No page token: a row
+//     leaves the list once SetEmbedding writes it, so the next call is the
+//     next page.
+//   - limit: 0 gives 64. Above 256 gives 256. A negative value is
+//     INVALID_ARGUMENT.
+//   - An empty checkpoint_sha256 is INVALID_ARGUMENT.
+//   - When the encoded response would pass 4,194,304 bytes, memory-db returns
+//     the longest id-ordered prefix that fits. When the first row alone does
+//     not fit, it returns that row with content cut to the longest UTF-8
+//     prefix that fits. No answer is RESOURCE_EXHAUSTED. This differs from
+//     D56 on purpose: D56 answers RESOURCE_EXHAUSTED. Here the worker would
+//     ask again for the same id-ordered rows and stall on one large row,
+//     which is worse than a cut text. embed already cuts a text at the
+//     model's sequence limit (yadgar.embed.v1.Embedding.truncated), so the
+//     cut loses nothing the vector would hold.
+//   - Only memory calls it. memory-db admits it from the client certificate
+//     name of memory only (MO16 (a)). Any other name, or no name, is
+//     PERMISSION_DENIED and no row is read.
+message ListEmbeddingWorkRequest {
+  yadgar.common.v1.Scope scope = 1; // telemetry only; no reach (MO16)
+  // Lowercase hex SHA-256 of the configured model's manifest
+  // (yadgar.embed.v1.EmbedResponse.checkpoint_sha256).
+  string checkpoint_sha256 = 2;
+  int32 limit = 3;
+}
+message EmbeddingWork {
+  string id = 1;
+  // The row's version now. Send it as SetEmbeddingRequest.for_version.
+  uint64 version = 2;
+  // The memory's content, the text to embed.
+  string content = 3;
+}
+message ListEmbeddingWorkResponse {
+  repeated EmbeddingWork work = 1;
+}
+
+// SetEmbedding stores one memory's vector (ADR-1639). A vector is written
+// only when the row's version equals for_version, and version does not
+// change: nor do updated_at and updated_by. The write is a compare-and-set
+// on version, so a vector made from content that an edit has since replaced
+// is never stored. UpdateMemory with the mask path content clears the
+// stored vector, its checkpoint and its model.
+//
+//   - Scope is telemetry only, as on ListEmbeddingWork (MO16 (a)).
+//   - written = false, with no error, when the row is missing, soft-deleted,
+//     expired, or at a version other than for_version. The answer is the
+//     same in every case, and nothing is written.
+//   - No Idempotency (see the file header): a repeat converges.
+//
+// REFUSALS (ADR-1621), each INVALID_ARGUMENT, and nothing is written:
+//   - An embedding whose length is not memory-db's vector column width. The
+//     message names the width.
+//   - A non-finite value (NaN or an infinity) in embedding.
+//   - An empty checkpoint_sha256 or an empty model.
+// Only memory calls it. memory-db admits it from the client certificate name
+// of memory only (MO16 (a)). Any other name, or no name, is
+// PERMISSION_DENIED and nothing is written.
+message SetEmbeddingRequest {
+  yadgar.common.v1.Scope scope = 1; // telemetry only; no reach (MO16)
+  string id = 2;
+  // Written only if the row's version equals this.
+  uint64 for_version = 3;
+  // Lowercase hex SHA-256 of the manifest of the model that made embedding
+  // (yadgar.embed.v1.EmbedResponse.checkpoint_sha256).
+  string checkpoint_sha256 = 4;
+  // The model name embed returned (yadgar.embed.v1.EmbedResponse.model).
+  // Stored for diagnosis; checkpoint_sha256, not the name, decides
+  // comparability (ADR-1664).
+  string model = 5;
+  repeated float embedding = 6;
+}
+message SetEmbeddingResponse {
+  // True when the vector was stored; false when the row was not at
+  // for_version or is not live.
+  bool written = 1;
+}
+
 // Coarse, domain-shaped, one call per business operation and per transaction
 // (D5). No generic query, no exposed begin/commit.
 service MemoryDbService {
@@ -343,4 +474,12 @@ service MemoryDbService {
   // module's decay pass (ADR-1842). Every rule is on ListHeatTargetsRequest.
   // Only memory calls it. A read: it writes nothing, heat included.
   rpc ListHeatTargets(ListHeatTargetsRequest) returns (ListHeatTargetsResponse);
+  // The live memories with no embedding under the given checkpoint, for the
+  // memory module's embedding worker (ADR-1639). Every rule is on
+  // ListEmbeddingWorkRequest. Only memory calls it. A read: it writes nothing.
+  rpc ListEmbeddingWork(ListEmbeddingWorkRequest) returns (ListEmbeddingWorkResponse);
+  // Stores one vector when the row's version equals for_version; version does
+  // not change. Every rule is on SetEmbeddingRequest. Only memory calls it.
+  // yadgar.memoryapi.v1.MemoryService gains neither embedding verb.
+  rpc SetEmbedding(SetEmbeddingRequest) returns (SetEmbeddingResponse);
 }

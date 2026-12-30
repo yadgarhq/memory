@@ -46,6 +46,8 @@ fn hit(id: &str, snippet: &str, score: f64, tags: &[&str]) -> db::MemoryHit {
         snippet: snippet.into(),
         score,
         tags: tags.iter().map(|t| t.to_string()).collect(),
+        // A memory-db built before the vector arm leaves it unset (BM25).
+        score_kind: 0,
     }
 }
 

@@ -387,6 +387,13 @@ enum ScopeProjectClass {
 // "quinyx/qwfm" because it passes on both axes: the gateway expands the parent
 // name into `project_ids`, and the record's project id is in that set.
 // Collapsing them into one ladder is the plausible-looking mistake.
+//
+// ADDING A FIELD TO Scope: the queue seal MAC covers every Scope field. Ship
+// the new field to `queue` and `write` first (proto bump, release, deployed,
+// estate pin). Only then let a producer set it. A producer that sets it
+// earlier fails the seal verify and the job is refused (SEAL_INVALID). See
+// the queue plan "Decisions taken" (plans/the-queue-module.md in
+// yadgarhq/docs) and yaadgaar #1277.
 message Scope {
   string user_id = 1;
   // Holds the project URN `yadgar:project:<uuid>` that the gateway resolved

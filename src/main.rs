@@ -61,6 +61,7 @@
 //! Dialling or listening in cleartext instead is the silent downgrade this whole
 //! change exists to remove, so there is no path here that does it.
 
+use yadgar_memory::embedding;
 use yadgar_memory::rotate;
 use yadgar_memory::scan::{self, SecretScan};
 use yadgar_memory::serve;
@@ -223,6 +224,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // set so it holds the files as they were read.
     let producer = boot::Producer::from_env()?;
 
+    // THE EMBEDDING WORKER (M19; ADR-1639). Read before `shared.yaml`, like
+    // every other hop. `None` is ADR-1851 step 1: no `embed.host` yet, so the
+    // worker is off and a memory is found by BM25 alone until it is set.
+    let embedding = embedding::Config::from_env()?;
+
     // STEP 2A OF THE ROTATION-KNOB CUT-OVER (ADR-0569, ADR-0570). The document
     // `yadgarhq/config` renders into the `shared` ConfigMap, mounted at
     // `/etc/yadgar/config/shared/shared.yaml`. There is no compiled-in default
@@ -239,6 +245,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         db_tls.as_ref(),
         tag_tls.as_ref(),
         producer.queue_tls(),
+        embedding.as_ref().and_then(embedding::Config::tls),
         producer.keys.as_ref(),
         &config,
     );
@@ -265,6 +272,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         secret_scan_deadline_ms = scan_deadline.as_millis(),
         "connected to memory-db and tag"
     );
+    // The worker dials memory-db over the SAME channel, so it presents the
+    // same client leaf memory-db admits its cross-owner verbs from (MO16 (a)).
+    let db_channel_for_worker = db_channel.clone();
     let memory = Memory::new(
         db_channel,
         db_ceiling,
@@ -273,6 +283,15 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         secret_scan,
     );
     let memory = producer.attach(memory).await?;
+
+    match embedding {
+        Some(config) => boot::spawn_embedding(config, db_channel_for_worker, db_ceiling).await?,
+        None => tracing::warn!(
+            chart_key = "embed.host",
+            "no embed hop is configured: the embedding worker is off and memories are found \
+             by BM25 alone until it is (ADR-1851 step 1)"
+        ),
+    }
 
     boot::serve_until_drained(server, tls, memory, watch_inputs, schedule).await
 }

@@ -95,6 +95,10 @@ pub const TAG: &str = "TAG";
 /// The `queue` hop (queue QU7): `SubmitMemory` calls `EnqueueWrite` on it.
 pub const QUEUE: &str = "QUEUE";
 
+/// The `embed` hop (M19): the embedding worker calls `Embed` on it. No write
+/// path uses it (ADR-1639).
+pub const EMBED: &str = "EMBED";
+
 /// What a deployment got wrong about the transport, before anything is dialled.
 #[derive(Debug, thiserror::Error)]
 pub enum TlsConfigError {
@@ -105,7 +109,7 @@ pub enum TlsConfigError {
          Write \"1\" to dial over TLS or \"0\" to dial in cleartext. The chart renders this \
          from the upstream's `tls.enabled`: `memoryDb.tls.enabled` for MEMORY_DB, \
          `tag.tls.enabled` for TAG, \
-         `queue.tls.enabled` for QUEUE."
+         `queue.tls.enabled` for QUEUE, `embed.tls.enabled` for EMBED."
     )]
     EnabledNotBoolean(&'static str, String),
 
@@ -375,6 +379,14 @@ pub const TAG_TIMEOUT: Ceiling = Ceiling {
 pub const QUEUE_TIMEOUT: Ceiling = Ceiling {
     variable: "QUEUE_REQUEST_TIMEOUT_SECONDS",
     chart_key: "queue.requestTimeoutSeconds",
+};
+
+/// The embedding worker's ceiling on each `Embed` call (M19; values 14,
+/// schema 14-59). The worker runs outside any tool call, so this ceiling binds
+/// alone.
+pub const EMBED_TIMEOUT: Ceiling = Ceiling {
+    variable: "EMBED_REQUEST_TIMEOUT_SECONDS",
+    chart_key: "embed.requestTimeoutSeconds",
 };
 
 impl Ceiling {

@@ -19,6 +19,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod embedding;
 pub mod provider;
 pub mod rotate;
 pub mod scan;
@@ -40,6 +41,12 @@ pub mod pb {
             #[allow(clippy::doc_lazy_continuation)]
             pub mod v1 {
                 tonic::include_proto!("yadgar.common.v1");
+            }
+        }
+        pub mod embed {
+            #[allow(clippy::doc_lazy_continuation)]
+            pub mod v1 {
+                tonic::include_proto!("yadgar.embed.v1");
             }
         }
         pub mod memory {

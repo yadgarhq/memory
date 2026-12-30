@@ -140,11 +140,12 @@ pub fn watch_set(
     memory_db: Option<&UpstreamTls>,
     tag: Option<&UpstreamTls>,
     queue: Option<&UpstreamTls>,
+    embed: Option<&UpstreamTls>,
     seal: Option<&SealKeys>,
     config: &Configuration,
 ) -> Inputs {
     Inputs::of(
         SERVICE,
-        &[&listener, &memory_db, &tag, &queue, &seal, config],
+        &[&listener, &memory_db, &tag, &queue, &embed, &seal, config],
     )
 }

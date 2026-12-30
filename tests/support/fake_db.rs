@@ -47,6 +47,16 @@ pub enum Seen {
     Search(db::SearchMemoriesRequest),
     AdjustHeat(db::AdjustHeatRequest),
     HeatTargets(db::ListHeatTargetsRequest),
+    EmbeddingWork(db::ListEmbeddingWorkRequest),
+    SetEmbedding(db::SetEmbeddingRequest),
+}
+
+/// A stored embedding, as memory-db's three columns hold it (M18).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stored {
+    pub checkpoint: String,
+    pub model: String,
+    pub vector: Vec<f32>,
 }
 
 #[derive(Default)]
@@ -76,6 +86,14 @@ struct State {
     /// The claims D9 keeps: key -> the memory as sent, and the answer.
     claims: HashMap<String, (db::Memory, Meta)>,
     next: u64,
+    /// The embedding columns per row id (M18).
+    embedded: HashMap<String, Stored>,
+    /// Rows `SetEmbedding` answers `written = false` for, as a row an edit
+    /// moved past `for_version` would be answered.
+    moved_on: Vec<String>,
+    /// The DER of the client leaf each embedding-verb call arrived with, in
+    /// arrival order: `None` for a call with no peer certificate.
+    embedding_peers: Vec<Option<Vec<u8>>>,
 }
 
 /// A handle on the fake's state, kept by the test.
@@ -247,6 +265,72 @@ impl FakeDb {
             .collect()
     }
 
+    /// Store a live row whose content is `content`, at version 1, with no
+    /// embedding, and return its id.
+    pub fn seed_work(&self, content: &str) -> String {
+        let id = self.seed(&[]);
+        if let Some(row) = self.state().rows.get_mut(&id) {
+            row.content = content.to_string();
+        }
+        id
+    }
+
+    /// Mark a row as embedded under `checkpoint`, as an earlier model left it.
+    pub fn embedded_under(&self, id: &str, checkpoint: &str) {
+        self.state().embedded.insert(
+            id.to_string(),
+            Stored {
+                checkpoint: checkpoint.to_string(),
+                model: "an earlier model".into(),
+                vector: vec![0.0; 3],
+            },
+        );
+    }
+
+    /// The embedding stored for a row, if any.
+    pub fn embedding_of(&self, id: &str) -> Option<Stored> {
+        self.state().embedded.get(id).cloned()
+    }
+
+    /// Answer `written = false` for this row from now on.
+    pub fn move_on(&self, id: &str) {
+        self.state().moved_on.push(id.to_string());
+    }
+
+    /// Every `ListEmbeddingWork` request so far (M19).
+    pub fn embedding_work_lists(&self) -> Vec<db::ListEmbeddingWorkRequest> {
+        self.seen()
+            .into_iter()
+            .filter_map(|s| match s {
+                Seen::EmbeddingWork(r) => Some(r),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Every `SetEmbedding` request so far (M19).
+    pub fn set_embeddings(&self) -> Vec<db::SetEmbeddingRequest> {
+        self.seen()
+            .into_iter()
+            .filter_map(|s| match s {
+                Seen::SetEmbedding(r) => Some(r),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The client leaf (DER) each embedding-verb call arrived with.
+    pub fn embedding_peers(&self) -> Vec<Option<Vec<u8>>> {
+        self.state().embedding_peers.clone()
+    }
+
+    fn record_peer<T>(&self, request: &Request<T>) {
+        let leaf = request
+            .peer_certs()
+            .and_then(|certs| certs.first().map(|c| c.to_vec()));
+        self.state().embedding_peers.push(leaf);
+    }
+
     /// The `grpc-timeout` the first call of `rpc` arrived with.
     pub fn timeout_of(&self, rpc: &str) -> Option<Duration> {
         self.state()
@@ -390,9 +474,12 @@ impl MemoryDbService for FakeDb {
         apply(row, req.memory.unwrap_or_default(), &paths);
         let meta = row.meta.get_or_insert_with(Meta::default);
         meta.version += 1;
-        Ok(Response::new(db::UpdateMemoryResponse {
-            meta: Some(meta.clone()),
-        }))
+        let meta = meta.clone();
+        if paths.iter().any(|p| p == "content") {
+            // memory-db clears the embedding with the content (M18).
+            state.embedded.remove(&req.id);
+        }
+        Ok(Response::new(db::UpdateMemoryResponse { meta: Some(meta) }))
     }
 
     async fn get_memory(
@@ -522,6 +609,77 @@ impl MemoryDbService for FakeDb {
             std::future::pending::<()>().await;
         }
         Ok(Response::new(self.state().heat_targets.clone()))
+    }
+
+    /// The live rows with no embedding under `checkpoint_sha256`, in id
+    /// order, `limit` 0 as 64 and above 256 as 256 (M18's rules, which are
+    /// memory-db's tests; what memory is held to is what it sends).
+    async fn list_embedding_work(
+        &self,
+        request: Request<db::ListEmbeddingWorkRequest>,
+    ) -> Result<Response<db::ListEmbeddingWorkResponse>, Status> {
+        self.record_peer(&request);
+        self.record(
+            "ListEmbeddingWork",
+            &request,
+            Seen::EmbeddingWork(request.get_ref().clone()),
+        )?;
+        let req = request.into_inner();
+        let limit = match req.limit {
+            0 => 64,
+            n => n.clamp(1, 256) as usize,
+        };
+        let state = self.state();
+        let work = state
+            .rows
+            .iter()
+            .filter(|(id, _)| {
+                state
+                    .embedded
+                    .get(*id)
+                    .is_none_or(|e| e.checkpoint != req.checkpoint_sha256)
+            })
+            .take(limit)
+            .map(|(id, row)| db::EmbeddingWork {
+                id: id.clone(),
+                version: row.meta.as_ref().map_or(0, |m| m.version),
+                content: row.content.clone(),
+            })
+            .collect();
+        Ok(Response::new(db::ListEmbeddingWorkResponse { work }))
+    }
+
+    /// Stores the vector when the row is at `for_version` and was not moved
+    /// on with `move_on`; `written = false` otherwise.
+    async fn set_embedding(
+        &self,
+        request: Request<db::SetEmbeddingRequest>,
+    ) -> Result<Response<db::SetEmbeddingResponse>, Status> {
+        self.record_peer(&request);
+        self.record(
+            "SetEmbedding",
+            &request,
+            Seen::SetEmbedding(request.get_ref().clone()),
+        )?;
+        let req = request.into_inner();
+        let mut state = self.state();
+        let at_version = state
+            .rows
+            .get(&req.id)
+            .and_then(|r| r.meta.as_ref())
+            .is_some_and(|m| m.version == req.for_version);
+        let written = at_version && !state.moved_on.contains(&req.id);
+        if written {
+            state.embedded.insert(
+                req.id,
+                Stored {
+                    checkpoint: req.checkpoint_sha256,
+                    model: req.model,
+                    vector: req.embedding,
+                },
+            );
+        }
+        Ok(Response::new(db::SetEmbeddingResponse { written }))
     }
 }
 
