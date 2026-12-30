@@ -434,6 +434,45 @@ async fn empty_content_is_refused_before_any_call() {
     assert_eq!(db.calls(), 0);
 }
 
+/// Yaadgaar 1280: empty content on `EditMemory` with `content` in the mask is
+/// `INVALID_ARGUMENT` before the scan, `ResolveTags` or memory-db, with the
+/// text `CreateMemory` uses.
+#[tokio::test]
+async fn an_edit_writing_empty_content_is_refused_before_any_call() {
+    let Rig { memory, db, stub } = rig().await;
+    let mut request = edit("yadgar:memory:x", &["content"], "k1");
+    request.content = String::new();
+
+    let status = memory
+        .edit_memory(Request::new(request))
+        .await
+        .expect_err("refused");
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(status.message(), "content is empty; a memory holds text");
+    assert!(stub.calls().is_empty(), "{:?}", stub.calls());
+    assert_eq!(db.calls(), 0);
+}
+
+/// Yaadgaar 1280: the mask decides. Empty `content` in the request with a mask
+/// that does not name `content` is not a content write and still passes.
+#[tokio::test]
+async fn empty_content_outside_the_mask_is_not_refused() {
+    let Rig {
+        memory,
+        db,
+        stub: _stub,
+    } = rig().await;
+    let id = db.seed(&[]);
+    let mut request = edit(&id, &["anchor_reason"], "k1");
+    request.content = String::new();
+    request.anchor_reason = Some("r".into());
+
+    memory
+        .edit_memory(Request::new(request))
+        .await
+        .expect("edit passes");
+}
+
 /// M5: `anchor_reason "r"` with mask `["anchor_reason"]`: memory-db receives
 /// `anchor_reason` `r` and that mask path.
 #[tokio::test]

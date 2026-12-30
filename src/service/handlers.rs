@@ -202,6 +202,10 @@ impl MemoryService for Memory {
                 .as_ref()
                 .map_or(&[][..], |m| m.paths.as_slice());
             check_mask(paths)?;
+            // A memory holds text: an edit that writes `content` writes text.
+            if paths.iter().any(|p| p == "content") {
+                check_content(&req.content)?;
+            }
             // M23: only the scanned fields the mask writes, before ResolveTags.
             let fields = scanned_fields(
                 &req.content,
