@@ -32,16 +32,11 @@
 //! `MEMORY_DB_*` transport the handlers use, so that leaf is the one it
 //! presents.
 //!
-//! **WHAT THE PROVIDER READS** (M20). The worker shares a [`Space`] with
-//! `Search`: the checkpoint the last `Embed` answer named, and whether a
-//! re-embed may be in progress. The flag is set whenever the checkpoint
-//! changes, the first one a booting worker learns included, because nothing
-//! tells it what the rows hold. It is cleared at the end of a cycle that
-//! listed less than a full page under an unchanged checkpoint, with every
-//! listed row embedded and every `SetEmbedding` answered: then no row is left
-//! on an older checkpoint. memory-db does not say which checkpoint a work row
-//! carries, so this is the worker's view, not memory-db's (see the PR's
-//! Risk section, yaadgaar #1012).
+//! **WHAT THE PROVIDER READS** (M20, M32). The worker shares a [`Space`] with
+//! `Search`: the checkpoint the last `Embed` answer named, and nothing else.
+//! Whether some rows still carry another checkpoint is memory-db's answer per
+//! query (`SearchMemoriesResponse.stale_vectors`, yaadgaar #1440, ADR-1896),
+//! not the worker's view.
 //!
 //! **IDEMPOTENT, SO NO LEASE** (ADR-1722 BGQ10). Every replica runs the loop.
 //! Two replicas may embed the same row; both writes carry the same model and
@@ -108,8 +103,6 @@ pub struct Space(Arc<RwLock<Seen>>);
 pub struct Seen {
     /// The checkpoint the last `Embed` answer named; `None` before the first.
     pub checkpoint: Option<String>,
-    /// Some rows may still carry another checkpoint (see the module comment).
-    pub reembedding: bool,
 }
 
 impl Space {
@@ -118,21 +111,11 @@ impl Space {
         self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    /// An `Embed` answer named `checkpoint`. A change sets `reembedding`.
+    /// An `Embed` answer named `checkpoint`.
     fn saw(&self, checkpoint: &str) {
         let mut seen = self.0.write().unwrap_or_else(|e| e.into_inner());
         if seen.checkpoint.as_deref() != Some(checkpoint) {
             seen.checkpoint = Some(checkpoint.to_string());
-            seen.reembedding = true;
-        }
-    }
-
-    /// No row is left on another checkpoint than `checkpoint`. Ignored when
-    /// the checkpoint has moved since.
-    fn caught_up(&self, checkpoint: &str) {
-        let mut seen = self.0.write().unwrap_or_else(|e| e.into_inner());
-        if seen.checkpoint.as_deref() == Some(checkpoint) {
-            seen.reembedding = false;
         }
     }
 }
@@ -208,7 +191,7 @@ impl Worker {
             return cycle;
         }
         let checkpoint = self.checkpoint.clone().unwrap_or_default();
-        let work = match self.list(&scope, checkpoint.clone()).await {
+        let work = match self.list(&scope, checkpoint).await {
             Ok(work) => work,
             Err(status) => {
                 tracing::warn!(error = %status, "ListEmbeddingWork failed; the next cycle asks again");
@@ -218,22 +201,17 @@ impl Worker {
         };
         cycle.listed = work.len();
         if work.is_empty() {
-            self.space.caught_up(&checkpoint);
             if !probed {
                 cycle.failed = self.probe(&scope).await.is_err();
             }
             return cycle;
         }
-        let mut answered = true;
         for batch in batch::batches(work, &scope) {
             let Ok(answer) = self.embed(batch.request).await else {
                 cycle.failed = true;
                 return cycle;
             };
-            answered &= self.store(&scope, batch.rows, answer, &mut cycle).await;
-        }
-        if answered && cycle.listed < WORK_LIMIT as usize {
-            self.space.caught_up(&checkpoint);
+            self.store(&scope, batch.rows, answer, &mut cycle).await;
         }
         cycle
     }
@@ -300,15 +278,14 @@ impl Worker {
             .map(|a| a.into_inner().work)
     }
 
-    /// One `SetEmbedding` per row, each once. False when any call failed.
+    /// One `SetEmbedding` per row, each once.
     async fn store(
         &self,
         scope: &Scope,
         rows: Vec<EmbeddingWork>,
         answer: EmbedResponse,
         cycle: &mut Cycle,
-    ) -> bool {
-        let mut answered = true;
+    ) {
         for (row, vector) in rows.into_iter().zip(answer.embeddings) {
             let mut client = self.db.clone();
             let request = SetEmbeddingRequest {
@@ -329,11 +306,9 @@ impl Worker {
                 Ok(a) if a.get_ref().written => cycle.written += 1,
                 Ok(_) => cycle.not_written += 1,
                 Err(status) => {
-                    answered = false;
                     tracing::warn!(%id, error = %status, "SetEmbedding failed; a later cycle asks again");
                 }
             }
         }
-        answered
     }
 }

@@ -32,14 +32,16 @@
 //! - an empty `query_embedding` goes as an empty one, with no checkpoint, and
 //!   the answer is not partial: no vector arm runs, so it drops nothing;
 //! - `query_embedding` with the checkpoint the worker last saw goes to
-//!   memory-db with that checkpoint, and memory-db fuses both arms. While a
-//!   re-embed may be in progress (some rows on another checkpoint), the
-//!   answer is partial: the vector arm cannot see those rows (ADR-1820
-//!   point 4, yaadgaar #1156);
+//!   memory-db with that checkpoint, and memory-db fuses both arms. When
+//!   memory-db answers `stale_vectors` (some rows in the read set carry
+//!   another checkpoint), the answer is partial: the vector arm cannot see
+//!   those rows (ADR-1820 point 4, yaadgaar #1156). memory-db's answer is the
+//!   only source of that signal (M32, yaadgaar #1440, ADR-1896);
 //! - `query_embedding` with any other checkpoint, or with none, or while the
 //!   worker has seen none (it is off, or `embed` has not answered yet), is
 //!   not used: memory-db gets an empty one and the BM25 arm answers alone,
-//!   partial.
+//!   partial, whatever `stale_vectors` says;
+//! - with an empty `query_embedding`, `stale_vectors` is not read.
 //!
 //! **THE ONE REFUSAL TURNED INTO AN ANSWER.** memory-db answering
 //! `DEADLINE_EXCEEDED`, or the bound cutting the call, is OK with no
@@ -77,25 +79,46 @@ pub const PARTIAL: &str = "yadgar_memory_search_partial_total";
 /// negative value goes through so memory-db refuses it as before.
 const LIMIT_MAX: i32 = 50;
 
-/// The `SearchMemories` request a `Search` sends, and whether the answer is
-/// partial for the vector arm (see the module comment). `seen` is what the
-/// embedding worker last saw; `None` when no worker runs.
-fn search_memories(req: SearchRequest, seen: Option<Seen>) -> (db::SearchMemoriesRequest, bool) {
-    let (query_embedding, query_embedding_checkpoint_sha256, partial) =
+/// What a `Search` made of the vector arm (see the module comment).
+#[derive(Clone, Copy)]
+struct Arm {
+    /// The query carried a vector on another checkpoint, or on none: memory-db
+    /// gets an empty one, and the answer is partial.
+    dropped: bool,
+    /// memory-db gets the query's vector.
+    sent: bool,
+}
+
+impl Arm {
+    /// Whether memory-db's answer makes the search partial: a dropped vector,
+    /// or `stale_vectors` on a search that sent one.
+    fn partial(self, found: &db::SearchMemoriesResponse) -> bool {
+        self.dropped || (self.sent && found.stale_vectors)
+    }
+}
+
+/// The `SearchMemories` request a `Search` sends, and what it made of the
+/// vector arm. `seen` is what the embedding worker last saw; `None` when no
+/// worker runs.
+fn search_memories(req: SearchRequest, seen: Option<Seen>) -> (db::SearchMemoriesRequest, Arm) {
+    let (query_embedding, query_embedding_checkpoint_sha256, dropped) =
         if req.query_embedding.is_empty() {
             (Vec::new(), String::new(), false)
         } else {
             match seen {
                 Some(Seen {
                     checkpoint: Some(current),
-                    reembedding,
                 }) if current == req.query_embedding_checkpoint_sha256 => {
-                    (req.query_embedding, current, reembedding)
+                    (req.query_embedding, current, false)
                 }
                 _ => (Vec::new(), String::new(), true),
             }
         };
-    let sent = db::SearchMemoriesRequest {
+    let arm = Arm {
+        dropped,
+        sent: !query_embedding.is_empty(),
+    };
+    let request = db::SearchMemoriesRequest {
         scope: req.scope,
         query_text: req.query_text,
         limit: req.limit.min(LIMIT_MAX),
@@ -104,7 +127,7 @@ fn search_memories(req: SearchRequest, seen: Option<Seen>) -> (db::SearchMemorie
         query_embedding,
         query_embedding_checkpoint_sha256,
     };
-    (sent, partial)
+    (request, arm)
 }
 
 /// One hit as recall's candidate.
@@ -142,7 +165,7 @@ impl RetrievalProviderService for Memory {
         let call = Call::start(SERVICE, "Search", Kind::Read, tel_scope(req.scope.as_ref()));
         observed(call, candidates, async move {
             refuse("Search", WRITE_CALLER, caller.as_deref())?;
-            let (sent, partial) = search_memories(req, self.space.as_ref().map(|s| s.seen()));
+            let (sent, arm) = search_memories(req, self.space.as_ref().map(|s| s.seen()));
             let answer = self
                 .db(deadline, "SearchMemories", sent, |mut c, r| async move {
                     c.search_memories(r).await
@@ -150,10 +173,11 @@ impl RetrievalProviderService for Memory {
                 .await;
             match answer {
                 Ok(found) => {
+                    let partial = arm.partial(&found);
                     if partial {
                         tracing::warn!(
-                            "the query's embedding checkpoint is not the one every row is on; \
-                             answering partial"
+                            dropped = arm.dropped,
+                            "the vector arm could not see every row; answering partial"
                         );
                         metrics::counter!(PARTIAL).increment(1);
                     }

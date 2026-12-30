@@ -1,5 +1,6 @@
 //! The retrieval provider: `RetrievalProviderService.Search` over memory-db's
-//! `SearchMemories` (plans/the-memory-module.md, M12, and M20's vector arm).
+//! `SearchMemories` (plans/the-memory-module.md, M12, M20's vector arm, and
+//! M32's `partial` from memory-db's `stale_vectors`).
 //!
 //! The REAL handler runs over the fake `memory-db` and the D51 `TagStub`, both
 //! on loopback. Each test names the M12 criterion it holds.
@@ -13,7 +14,7 @@ use support::fake_embed::{self, EmbedStub};
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::transport::Server;
 use tonic::{Code, Request};
-use yadgar_memory::embedding::Worker;
+use yadgar_memory::embedding::{Worker, MAX_BATCH_TEXTS};
 use yadgar_memory::pb::yadgar::common::v1 as common;
 use yadgar_memory::pb::yadgar::memory::v1 as db;
 use yadgar_memory::pb::yadgar::memoryapi::v1 as api;
@@ -301,76 +302,93 @@ async fn an_empty_query_embedding_is_never_partial() {
     assert!(!answer.partial);
 }
 
-/// M20 criterion 4 (ADR-1820 point 4, yaadgaar #1156): a re-embed in
-/// progress, so that some rows carry `C1` while the model's checkpoint is
-/// `C2`, makes `Search` answer `partial = true` even when the query carries
-/// `C2`; the vector still goes to memory-db for the rows already on `C2`.
-/// The second fixture, once every row is on `C2`, answers `partial = false`.
+/// M32 criterion 1 (yaadgaar #1440, ADR-1896): `Search` with `Q` and the
+/// checkpoint the worker last saw, and memory-db answering
+/// `stale_vectors = true`, answers `partial = true`. Some rows in the read set
+/// carry another checkpoint, so the vector arm dropped them (ADR-1820
+/// point 4). The vector still goes to memory-db.
 #[tokio::test]
-async fn a_reembed_in_progress_is_partial_until_every_row_is_current() {
-    let mut v = caught_up(C1).await;
-    let a = v.db.seed_work("borrow a");
-    let b = v.db.seed_work("borrow b");
-    let c = v.db.seed_work("borrow c");
-    for id in [&a, &b] {
-        v.db.embedded_under(id, C1);
-    }
-    v.db.embedded_under(&c, C2);
-    v.embed.switch_to(C2);
-    assert!(
-        !v.worker.cycle().await.failed,
-        "the idle cycle that sees C2"
-    );
+async fn stale_vectors_from_memory_db_make_the_answer_partial() {
+    let v = caught_up(C2).await;
+    v.db.search_answers(vec![hit("yadgar:memory:a", "s", 1.0, &[])]);
+    v.db.search_stale(true);
 
-    let mixed = search(&v.memory, with_vector(C2)).await;
+    let answer = search(&v.memory, with_vector(C2)).await;
 
     assert_eq!(v.db.searches()[0].query_embedding, q());
     assert_eq!(v.db.searches()[0].query_embedding_checkpoint_sha256, C2);
-    assert!(mixed.partial, "rows a and b still carry C1");
-
-    let cycle = v.worker.cycle().await;
-    assert_eq!(cycle.written, 2, "{cycle:?}");
-    for id in [&a, &b, &c] {
-        assert_eq!(v.db.embedding_of(id).expect("a vector").checkpoint, C2);
-    }
-
-    let current = search(&v.memory, with_vector(C2)).await;
-
-    assert!(!current.partial, "every row is on C2");
+    assert_eq!(answer.candidates.len(), 1);
+    assert!(answer.partial, "memory-db said some rows are stale");
 }
 
-/// M20 criterion 4, the boot case (decided under ADR-1804): a worker that
-/// boots after a model change cannot tell what its first work list holds, so
-/// the answer stays partial until a cycle has embedded all of it. Here every
-/// `SetEmbedding` fails, so the rows stay on `C1`.
+/// M32 criterion 2: memory-db answering `stale_vectors = false` gives
+/// `partial = false`, even when the worker has just seen a checkpoint change
+/// and rows it listed still carry the old one. memory-db's per-query answer
+/// is the only source; the worker holds no re-embed flag.
 #[tokio::test]
-async fn a_worker_booting_into_old_vectors_answers_partial() {
-    let mut v = vectors(C2).await;
+async fn no_stale_vectors_is_not_partial_after_a_checkpoint_change() {
+    let mut v = caught_up(C1).await;
     let a = v.db.seed_work("borrow a");
     v.db.embedded_under(&a, C1);
-    v.db.fail("SetEmbedding", Code::Unavailable, "memory-db is restarting");
-    v.worker.cycle().await;
-    assert_eq!(
-        v.db.embedding_of(&a).expect("the old vector").checkpoint,
-        C1
-    );
+    v.embed.switch_to(C2);
+    assert!(!v.worker.cycle().await.failed, "the cycle that sees C2");
+    v.db.search_stale(false);
 
     let answer = search(&v.memory, with_vector(C2)).await;
 
+    assert_eq!(v.db.searches()[0].query_embedding, q());
+    assert!(!answer.partial, "memory-db said no row is stale");
+}
+
+/// M32 criterion 2, the backlog case: a worker that boots into more new rows
+/// than one page holds still has a backlog after its first cycle. Rows with no
+/// vector are not stale (ADR-1639), and memory-db answers
+/// `stale_vectors = false`, so the answer is `partial = false`.
+#[tokio::test]
+async fn no_stale_vectors_is_not_partial_with_a_backlog_of_new_rows() {
+    let mut v = vectors(C2).await;
+    for n in 0..=MAX_BATCH_TEXTS {
+        v.db.seed_work(&format!("borrow {n}"));
+    }
+    let cycle = v.worker.cycle().await;
+    assert_eq!(cycle.listed, MAX_BATCH_TEXTS, "a full page: {cycle:?}");
+    v.db.search_stale(false);
+
+    let answer = search(&v.memory, with_vector(C2)).await;
+
+    assert_eq!(v.db.searches()[0].query_embedding_checkpoint_sha256, C2);
+    assert!(!answer.partial, "new rows with no vector are not stale");
+}
+
+/// M32 criterion 3: `Search` with `Q` and a checkpoint other than the one the
+/// worker last saw still sends an empty `query_embedding` and answers
+/// `partial = true` (M20), whatever `stale_vectors` says.
+#[tokio::test]
+async fn another_checkpoint_is_partial_whatever_stale_vectors_says() {
+    let v = caught_up(C1).await;
+    v.db.search_stale(false);
+
+    let answer = search(&v.memory, with_vector(C2)).await;
+
+    assert!(v.db.searches()[0].query_embedding.is_empty());
+    assert!(v.db.searches()[0]
+        .query_embedding_checkpoint_sha256
+        .is_empty());
     assert!(answer.partial);
 }
 
-/// M20 criterion 4's edge: a row written after the worker caught up has no
-/// vector yet. It is not a re-embed (ADR-1639: a memory with no vector is
-/// tolerated, and BM25 finds it), so the answer stays `partial = false`.
+/// M32 criterion 4: `Search` with an empty `query_embedding` answers
+/// `partial = false`, and `stale_vectors` is not read: memory-db answering
+/// `true` does not change it (memory.proto says it answers `false` there).
 #[tokio::test]
-async fn a_new_row_with_no_vector_is_not_partial() {
+async fn an_empty_query_embedding_does_not_read_stale_vectors() {
     let v = caught_up(C2).await;
-    v.db.seed_work("borrow, not embedded yet");
+    v.db.search_stale(true);
 
-    let answer = search(&v.memory, with_vector(C2)).await;
+    let answer = search(&v.memory, borrow()).await;
 
-    assert!(!answer.partial);
+    assert!(v.db.searches()[0].query_embedding.is_empty());
+    assert!(!answer.partial, "no vector arm ran");
 }
 
 /// M20 criterion 5 (ADR-1639): a memory with no vector that matches
