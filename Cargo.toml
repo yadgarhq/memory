@@ -94,7 +94,7 @@ tonic-prost-build = "0.14"
 # `assert_unknown_tag_proposed`. Pinned by a published tag of yadgarhq/tag
 # (ADR-0526), as M5 states. A DEV-dependency only: the binary dials `tag` over
 # the wire and never links its logic tier.
-yadgar-tag-contract = { git = "https://github.com/yadgarhq/tag.git", tag = "v0.1.4" }
+yadgar-tag-contract = { git = "https://github.com/yadgarhq/tag.git", tag = "v0.1.3" }
 # `fixtures::flagged()` and `fixtures::benign()`: the secret `S` of the M23
 # refusal tests and the lookalikes that must still be stored. The same pin as
 # the dependency above; the feature is for tests only.
