@@ -252,7 +252,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     // A value the document names and this binary cannot use is refused here,
     // on a cleartext deployment too.
-    let schedule = config.schedule().map_err(|e| e.to_string())?;
+    let schedule = config.schedule().map_err(|e| refusal(&e))?;
 
     // `refusal` rather than `to_string()` (ledger 733, ledger 740): see its
     // own doc comment. Both dials are lazy (ADR-0532): an upstream that has not
