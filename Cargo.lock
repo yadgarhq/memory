@@ -2628,7 +2628,7 @@ dependencies = [
 [[package]]
 name = "yadgar-lifecycle"
 version = "0.1.0"
-source = "git+https://github.com/yadgarhq/lifecycle.git?tag=v0.5.2#56d5186855c4b23b5b65c42a267b2c9ef5c7f02b"
+source = "git+https://github.com/yadgarhq/lifecycle.git?tag=v0.5.9#6bbb6ec8db00d91318a1619fb9b5af267ac0f7e1"
 dependencies = [
  "metrics 0.25.1",
  "rustls",
@@ -2665,7 +2665,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "yadgar-dial 0.1.0 (git+https://github.com/yadgarhq/dial.git?tag=v0.3.1)",
- "yadgar-lifecycle 0.1.0 (git+https://github.com/yadgarhq/lifecycle.git?tag=v0.5.2)",
+ "yadgar-lifecycle 0.1.0 (git+https://github.com/yadgarhq/lifecycle.git?tag=v0.5.9)",
  "yadgar-secret-scan",
  "yadgar-tag-contract",
  "yadgar-telemetry 0.1.0 (git+https://github.com/yadgarhq/telemetry.git?tag=v0.3.0)",
