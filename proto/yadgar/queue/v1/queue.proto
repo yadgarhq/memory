@@ -5,6 +5,15 @@
 // A Notice deliberately carries no Meta: it is queue bookkeeping, not a
 // user-facing entity. No visibility ladder, no soft delete, no CAS. Same
 // reasoning as audit/v1's events.
+//
+// DELIVERY IS THE ACKNOWLEDGEMENT (ADR-1701 QQ4, amending D49). queue-db
+// deletes a notice in the transaction that delivers it (DeliverNotices). A
+// notice is delivered at most once and is never resent: if the answer that
+// carried it is lost, the notice is lost. There is no claim, no lease and no
+// ack. ClaimNotices, AckNotices and PublishNotice answer UNIMPLEMENTED in
+// slice 1, with no reason token. queue-db writes a notice only in a job's own
+// transaction: SettleWrites for a refused or given-up job, and ClaimWrites
+// for a free job at or past max_attempts (GAVE_UP).
 syntax = "proto3";
 
 package yadgar.queue.v1;
@@ -12,13 +21,17 @@ package yadgar.queue.v1;
 import "google/protobuf/timestamp.proto";
 import "yadgar/common/v1/common.proto";
 
+// queue-db stores and delivers only NOTICE_KIND_WRITE_FAILED in slice 1. No
+// RPC can put another kind into queue-db: SettleWrites and ClaimWrites write
+// WRITE_FAILED, and PublishNotice answers UNIMPLEMENTED.
 enum NoticeKind {
   NOTICE_KIND_UNSPECIFIED = 0;
   // A write was rejected. Addressed to (user_id, project_id) and outlives the
   // instance, because any instance of that project can rectify it.
   NOTICE_KIND_WRITE_FAILED = 1;
   // Registration is needed: a path resolved to an ancestor rather than exactly
-  // (D52 as amended by D53). The instance cannot fix this itself.
+  // (D52 as amended by D53). The instance cannot fix this itself. No slice-1
+  // producer writes it.
   NOTICE_KIND_PROJECT_UNREGISTERED = 2;
   // Keyed on the instance and expiring with it — the condition has passed, and
   // telling a different instance about it later is noise (D46). Never stored
@@ -32,8 +45,9 @@ enum NoticeStage {
   // Within the soft window: waiting for the instance that caused it, which has
   // the most context.
   NOTICE_STAGE_ORIGIN = 1;
-  // Past the soft window: any instance of the same user in the same project may
-  // claim it. NOT deleted at the boundary — only who may claim it changes.
+  // Past the soft window: DeliverNotices delivers it to any instance of the
+  // same user in the same project. NOT deleted at the boundary; only who may
+  // receive it changes. It is deleted when it is delivered.
   NOTICE_STAGE_PROJECT = 2;
 }
 
@@ -77,6 +91,10 @@ message Notice {
   WriteTarget target = 14;
 }
 
+// UNIMPLEMENTED in slice 1 (ADR-1701 QQ4): queue-db answers every call with
+// UNIMPLEMENTED and reads nothing. DeliverNotices replaces it. The text below
+// is the draft's design, kept for the record; no server implements it.
+//
 // Taking a notice is an atomic CLAIM, not a read. Several instances of one
 // project may call concurrently; an unclaimed read hands the same failure to
 // all of them and each rectifies it, producing duplicates from the mechanism
@@ -91,6 +109,9 @@ message ClaimNoticesResponse {
   string claim_token = 2;
 }
 
+// UNIMPLEMENTED in slice 1 (ADR-1701 QQ4): queue-db answers every call with
+// UNIMPLEMENTED. A notice is acknowledged by its delivery, so there is
+// nothing to ack.
 message AckNoticesRequest {
   yadgar.common.v1.Scope scope = 1;
   string claim_token = 2;
@@ -99,6 +120,10 @@ message AckNoticesRequest {
 message AckNoticesResponse {}
 
 // Internal: called by the parser when a write is rejected. Never by an agent.
+//
+// UNIMPLEMENTED in slice 1 (ADR-1701): queue-db answers every call with
+// UNIMPLEMENTED. queue-db writes each notice in its job's transaction, so a
+// second path would be a dual write.
 message PublishNoticeRequest {
   yadgar.common.v1.Idempotency idempotency = 1;
   Notice notice = 2;
@@ -205,6 +230,8 @@ message DeliverNoticesResponse {
 }
 
 service QueueDbService {
+  // The three notice RPCs below answer UNIMPLEMENTED in slice 1 (ADR-1701
+  // QQ4). DeliverNotices is the notice read.
   rpc ClaimNotices(ClaimNoticesRequest) returns (ClaimNoticesResponse);
   rpc AckNotices(AckNoticesRequest) returns (AckNoticesResponse);
   rpc PublishNotice(PublishNoticeRequest) returns (PublishNoticeResponse);

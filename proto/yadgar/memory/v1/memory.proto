@@ -269,7 +269,19 @@ message MemoryHit {
 }
 
 message SearchMemoriesResponse {
-  // Best score first, ties by id ascending.
+  // Ordered by each hit's reciprocal rank fusion value, best first, ties by id
+  // ascending, whatever the hit's score_kind. The fusion value of a hit is the
+  // sum, over the arms that found it, of 1 / (60 + rank), rank counted from 1
+  // in that arm. Each arm returns at most `limit` rows and the fused list is
+  // cut to `limit`.
+  //
+  // The order is NOT "by score" when the vector arm ran. A SCORE_KIND_BM25
+  // hit keeps its raw BM25 score (about 0.5 to 5), which is not comparable
+  // with a fusion value (at most 2/61), so a list read in score order would
+  // be wrong. Sort by the order of this list, never by `score`. When the
+  // vector arm did not run (query_embedding empty, or of another width),
+  // every hit is SCORE_KIND_BM25 and the order is the BM25 score, best
+  // first, ties by id ascending.
   repeated MemoryHit hits = 1;
   // True when the request carried a non-empty query_embedding and at least
   // one record in the read set has a non-null embedding_checkpoint_sha256
@@ -453,6 +465,10 @@ message ListEmbeddingWorkResponse {
 //     message names the width.
 //   - A non-finite value (NaN or an infinity) in embedding.
 //   - An empty checkpoint_sha256 or an empty model.
+//   - U+0000 in id, checkpoint_sha256 or model (see MemoryDbService). This
+//     refusal comes BEFORE the written = false rule: an id that holds U+0000
+//     is INVALID_ARGUMENT, not written = false, although no row can carry
+//     such an id.
 // Only memory calls it. memory-db admits it from the client certificate name
 // of memory only (MO16 (a)). Any other name, or no name, is
 // PERMISSION_DENIED and nothing is written.
@@ -561,6 +577,38 @@ message AckGraphOutboxResponse {}
 
 // Coarse, domain-shaped, one call per business operation and per transaction
 // (D5). No generic query, no exposed begin/commit.
+//
+// U+0000 (THE NUL CHARACTER). PostgreSQL TEXT cannot store it, so memory-db
+// refuses it before any statement runs and before anything is written. The
+// refusal is INVALID_ARGUMENT with no reason token. The message is
+// "<field> contains U+0000, which memory-db cannot store", where <field> is
+// the name in the list below. The refusal applies to these string fields:
+//   - Scope on CreateMemory, UpdateMemory, GetMemory, BatchGetMemories,
+//     DeleteMemory, ListMemories, SearchMemories and AdjustHeat: user_id,
+//     project_id, and each entry of team_ids and project_ids.
+//   - idempotency.key on CreateMemory, UpdateMemory, DeleteMemory and
+//     AdjustHeat.
+//   - id on UpdateMemory, GetMemory, DeleteMemory, AdjustHeat and SetEmbedding.
+//     Each entry of ids on BatchGetMemories, and each key.memory_id on
+//     AckGraphOutbox.
+//   - CreateMemory: memory.content, each of memory.tags, meta.team_id, each
+//     of meta.derived_from, memory.source_path, memory.provenance_agent and
+//     memory.anchor_reason. UpdateMemory checks the same fields, but only the
+//     ones its update_mask names.
+//   - SearchMemories: query_text, each of exclude_ids, each id of
+//     require_tags, and query_embedding_checkpoint_sha256 when
+//     query_embedding is set.
+//   - ListMemories: page_token.
+//   - ListEmbeddingWork: checkpoint_sha256. SetEmbedding: checkpoint_sha256
+//     and model.
+// A page_token on ListHeatTargets and ListGraphOutbox that holds U+0000 is
+// also INVALID_ARGUMENT, but with the message of any other unreadable token
+// ("page_token is not a token memory-db issued ..."). The Scope of
+// ListHeatTargets, ListEmbeddingWork, SetEmbedding, ListGraphOutbox and
+// AckGraphOutbox is telemetry only and is not checked for U+0000.
+// A request that is refused for U+0000 is refused as a whole: a write stores
+// nothing, and the refusal comes before any rule that answers from the row's
+// state, such as the missing-row answer of SetEmbedding.
 service MemoryDbService {
   rpc CreateMemory(CreateMemoryRequest) returns (CreateMemoryResponse);
   rpc UpdateMemory(UpdateMemoryRequest) returns (UpdateMemoryResponse);
