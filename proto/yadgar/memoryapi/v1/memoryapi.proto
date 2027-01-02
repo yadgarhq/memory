@@ -24,6 +24,27 @@
 // empty idempotency key on a write (AdjustHeat included), a key longer than
 // 255 characters, and an anchor_reason over 1,024 bytes.
 //
+// SECRET SCAN (M23; ADR-1672; ADR-1702 QQ6). CreateMemory, EditMemory and
+// SubmitMemory scan the text they store, after the INVALID_ARGUMENT refusals
+// above and before any upstream call, so a refused write calls neither tag nor
+// memory-db and nothing is written. The scanned fields are named per RPC:
+//   - CreateMemory: content, anchor_reason, and each of tags (as tags[0],
+//     tags[1], ...).
+//   - EditMemory: only those of content, anchor_reason and tags that
+//     update_mask names. A mask that names none of them runs no scan.
+//   - SubmitMemory: the CreateMemory fields, and source_path and
+//     provenance_agent when set.
+// The refusals, each with a message that starts with the reason token and a
+// colon (yadgar.common.v1, the cross-module reason-token list):
+//   - INVALID_ARGUMENT with SECRET_DETECTED: a scanned field matches a secret
+//     rule. The message names the field and the rule, never the flagged text.
+//   - RESOURCE_EXHAUSTED with SECRET_SCAN_INCOMPLETE: the scan could not
+//     finish, because the scanned fields add up to more than 4 MiB or the
+//     scan's own deadline passed. It says nothing about the content, and the
+//     write is still refused: no text is stored unscanned.
+// A scan cut short by the caller's own deadline is DEADLINE_EXCEEDED, not
+// SECRET_SCAN_INCOMPLETE.
+//
 // IDEMPOTENCY: a repeated key with the same payload replays the first answer
 // (D9), except that on AdjustHeat a replay is bounded: a replay is promised
 // only within the replay window; memory-db prunes older AdjustHeat claims.

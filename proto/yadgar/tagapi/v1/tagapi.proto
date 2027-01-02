@@ -1,7 +1,8 @@
 // The tag module's PUBLIC API (D4, D51). Writers call ResolveTags on their own
 // write path. The gateway calls the curation RPCs from /admin routes only; they
 // are never MCP tools (D73, ADR-0492). This service does not decide who is an
-// administrator: the gateway does (iam.proto states why).
+// administrator: the gateway does (iam.proto states why). It does decide which
+// WORKLOAD may curate: see THE CURATION CALLER below.
 //
 // WHY `tagapi` AND NOT `tag`: the storage contract, TagDbService, took
 // `yadgar.tag.v1` first and is tagged, so moving it would be a wire break.
@@ -20,6 +21,21 @@
 // cannot be reached, tag answers UNAVAILABLE.
 // On every RPC, a call whose caller's deadline (grpc-timeout) has passed
 // answers DEADLINE_EXCEEDED or CANCELLED (ADR-1019).
+//
+// THE CURATION CALLER (ADR-1809, yaadgaar 1108). PromoteTag, AliasTag and
+// RetireTag admit a call only when the verified client certificate's common
+// name is the gateway's own leaf, `gateway-caller`, compared exactly. Every
+// other caller is PERMISSION_DENIED before tag-db is called: another module's
+// leaf (`memory-caller`, `seeder-caller`, ...), and a call with no verified
+// client certificate. mTLS alone cannot tell the gateway apart, because every
+// module's leaf verifies against the same internal CA. The refusal is a
+// wiring fault, not an administrator decision; the gateway still decides who
+// is an administrator. tag should serve with `tls.clientAuth: required`.
+// With `off` no call carries a verified leaf, and every curation call is
+// refused. With `optional` a call that presents no certificate is refused;
+// a presented leaf is still verified, so the gateway's is admitted.
+// ResolveTags, BatchGetTags, ExpandTags and ListTags do not check the
+// caller.
 syntax = "proto3";
 
 package yadgar.tagapi.v1;
@@ -98,6 +114,8 @@ message PromoteTagResponse {
 }
 
 // The curation rules (tag.proto states them too, ADR-1621):
+//   - A caller that is not `gateway-caller`: PERMISSION_DENIED, from tag,
+//     before tag-db (THE CURATION CALLER, file header).
 //   - id or canonical_urn not found: NOT_FOUND, message "UNKNOWN_TAG: ...".
 //   - expect_version mismatch: FAILED_PRECONDITION, message
 //     "VERSION_MISMATCH: ...".
@@ -139,6 +157,8 @@ service TagService {
   rpc BatchGetTags(BatchGetTagsRequest) returns (BatchGetTagsResponse);
   rpc ExpandTags(ExpandTagsRequest) returns (ExpandTagsResponse);
   rpc ListTags(ListTagsRequest) returns (ListTagsResponse);
+  // The three curation RPCs: `gateway-caller` only, PERMISSION_DENIED for
+  // any other caller before tag-db (THE CURATION CALLER, file header).
   rpc PromoteTag(PromoteTagRequest) returns (PromoteTagResponse);
   rpc AliasTag(AliasTagRequest) returns (AliasTagResponse);
   rpc RetireTag(RetireTagRequest) returns (RetireTagResponse);

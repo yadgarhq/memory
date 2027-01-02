@@ -80,6 +80,18 @@ message Candidate {
   // (D77). The reranker does not read them. recall maps them to names once
   // (ADR-1799). An older provider sends none.
   repeated string tags = 7;
+
+  // The section anchor of the passage (ADR-1679). Empty when the record has no
+  // sections, and from any provider that is not a wiki section hit. recall
+  // passes it to Hit unchanged. A URN fragment does not carry it. An older
+  // provider sends none.
+  string anchor = 8;
+
+  // The headings that enclose the passage, outer first (ADR-1679). Empty when
+  // there are none, and from any provider that is not a wiki section hit. recall
+  // passes it to Hit unchanged. A URN fragment does not carry it. An older
+  // provider sends none.
+  repeated string heading_path = 9;
 }
 
 message SearchResponse {
@@ -103,7 +115,8 @@ message RecallRequest {
   // Required, at most 4,096 bytes. An empty query or a longer one is
   // INVALID_ARGUMENT.
   string query = 2;
-  // 0 or below means 10; above 50 means 50.
+  // 0 -> 10; above 50 -> 50; a negative value is INVALID_ARGUMENT, as
+  // memory SearchMemories and wiki SearchWikiPages.
   int32 limit = 3;
   // Providers to consult. Empty means every registered provider. Each name must
   // be registered: an unregistered name is INVALID_ARGUMENT, and the message
@@ -133,6 +146,14 @@ message Hit {
   string provider = 4;
   // The candidate's tag ids, unchanged (ADR-1796).
   repeated string tags = 5;
+  // The candidate's anchor, unchanged (ADR-1679). Empty when the record has no
+  // sections, and for any hit that is not a wiki section hit. A URN fragment
+  // does not carry it.
+  string anchor = 6;
+  // The candidate's heading path, unchanged, outer first (ADR-1679). Empty when
+  // there are none, and for any hit that is not a wiki section hit. A URN
+  // fragment does not carry it.
+  repeated string heading_path = 7;
 }
 
 message RecallResponse {
