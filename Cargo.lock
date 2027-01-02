@@ -2509,7 +2509,7 @@ dependencies = [
  "yadgar-lifecycle",
  "yadgar-secret-scan",
  "yadgar-tag-contract",
- "yadgar-telemetry 0.1.0 (git+https://github.com/yadgarhq/telemetry.git?tag=v0.3.10)",
+ "yadgar-telemetry 0.1.0 (git+https://github.com/yadgarhq/telemetry.git?tag=v0.3.11)",
 ]
 
 [[package]]
@@ -2527,7 +2527,7 @@ dependencies = [
 [[package]]
 name = "yadgar-tag"
 version = "0.1.0"
-source = "git+https://github.com/yadgarhq/tag.git?tag=v0.2.10#3ceafebaf7f592973ee3389e4f9ba307ca014047"
+source = "git+https://github.com/yadgarhq/tag.git?tag=v0.2.11#b920006fd703c8e99847197a23b003e92222f13b"
 dependencies = [
  "http",
  "prost",
@@ -2550,7 +2550,7 @@ dependencies = [
 [[package]]
 name = "yadgar-tag-contract"
 version = "0.1.0"
-source = "git+https://github.com/yadgarhq/tag.git?tag=v0.2.10#3ceafebaf7f592973ee3389e4f9ba307ca014047"
+source = "git+https://github.com/yadgarhq/tag.git?tag=v0.2.11#b920006fd703c8e99847197a23b003e92222f13b"
 dependencies = [
  "prost",
  "thiserror",
@@ -2564,7 +2564,7 @@ dependencies = [
 [[package]]
 name = "yadgar-telemetry"
 version = "0.1.0"
-source = "git+https://github.com/yadgarhq/telemetry.git?tag=v0.3.10#b0efc7fd52d1e4254c483afeac519af89ec9317f"
+source = "git+https://github.com/yadgarhq/telemetry.git?tag=v0.3.11#c96770937244e5c8b558865b12d06e0c6ce99ddf"
 dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
