@@ -52,7 +52,7 @@ yadgar-lifecycle = { git = "https://github.com/yadgarhq/lifecycle.git", tag = "v
 # src/balance.rs here; the gateway needed the identical logic and the invariant
 # is that anything every service needs is implemented once.
 yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.8" }
-yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.10", features = ["grpc"] }
+yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.12", features = ["grpc"] }
 # THE SHARED SECRET SCANNER (M23; ADR-1672, ADR-1702 QQ6; plans/the-secret-scan-crate.md).
 # The rule set, the scan and the refusal text live there, once for the estate;
 # `src/` holds no rule set of its own. Pinned by a published tag (ADR-0526).
@@ -94,7 +94,7 @@ tonic-prost-build = "0.14"
 # `assert_unknown_tag_proposed`. Pinned by a published tag of yadgarhq/tag
 # (ADR-0526), as M5 states. A DEV-dependency only: the binary dials `tag` over
 # the wire and never links its logic tier.
-yadgar-tag-contract = { git = "https://github.com/yadgarhq/tag.git", tag = "v0.2.10" }
+yadgar-tag-contract = { git = "https://github.com/yadgarhq/tag.git", tag = "v0.2.12" }
 # `fixtures::flagged()` and `fixtures::benign()`: the secret `S` of the M23
 # refusal tests and the lookalikes that must still be stored. The same pin as
 # the dependency above; the feature is for tests only.
