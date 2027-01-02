@@ -582,7 +582,9 @@ message AckGraphOutboxResponse {}
 // refuses it before any statement runs and before anything is written. The
 // refusal is INVALID_ARGUMENT with no reason token. The message is
 // "<field> contains U+0000, which memory-db cannot store", where <field> is
-// the name in the list below. The refusal applies to these string fields:
+// the name in the list below.
+//
+// - The refusal applies to these string fields:
 //   - Scope on CreateMemory, UpdateMemory, GetMemory, BatchGetMemories,
 //     DeleteMemory, ListMemories, SearchMemories and AdjustHeat: user_id,
 //     project_id, and each entry of team_ids and project_ids.
@@ -601,6 +603,7 @@ message AckGraphOutboxResponse {}
 //   - ListMemories: page_token.
 //   - ListEmbeddingWork: checkpoint_sha256. SetEmbedding: checkpoint_sha256
 //     and model.
+//
 // A page_token on ListHeatTargets and ListGraphOutbox that holds U+0000 is
 // also INVALID_ARGUMENT, but with the message of any other unreadable token
 // ("page_token is not a token memory-db issued ..."). The Scope of
