@@ -438,9 +438,21 @@ fn the_crate_is_the_scanner_and_src_holds_no_rules() {
         String::from_utf8_lossy(&tree.stderr)
     );
     let tree = String::from_utf8_lossy(&tree.stdout);
+    // The tag is read from `Cargo.toml`, not written here, so the repin bot's
+    // bump of the pin does not redden this test (yaadgaar 1559). What it
+    // holds is the M23 shape: the scanner is the crate, pinned by a tag.
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml");
+    let tag = manifest
+        .lines()
+        .find(|l| l.starts_with("yadgar-secret-scan") && l.contains("secret-scan.git"))
+        .and_then(|l| l.split("tag = \"").nth(1))
+        .and_then(|rest| rest.split('"').next())
+        .expect("Cargo.toml pins yadgar-secret-scan by a tag");
+    assert!(tag.starts_with('v'), "a release tag: {tag}");
+    let pinned = format!("github.com/yadgarhq/secret-scan.git?tag={tag}");
     assert!(
-        tree.lines().any(|l| l.contains("yadgar-secret-scan")
-            && l.contains("github.com/yadgarhq/secret-scan.git?tag=v0.0.5")),
+        tree.lines()
+            .any(|l| l.contains("yadgar-secret-scan") && l.contains(&pinned)),
         "{tree}"
     );
     assert!(
