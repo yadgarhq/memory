@@ -11,7 +11,7 @@
 */}}
 {{- $clients := compact (.Values.networkPolicy.clients | default list) }}
 {{- if not $clients }}
-{{- fail "networkPolicy.enabled is true but networkPolicy.clients names no workload. This template refuses to render rather than emit a rule with an empty `from`, because an empty or missing `from` does NOT deny — the Kubernetes API defines it as matching ALL sources, so the rendered policy would open port 50052 to every pod in the cluster while still listing and describing as a control. Name the workloads that may reach memory (default: [gateway, write]), or set networkPolicy.enabled to false." }}
+{{- fail "networkPolicy.enabled is true but networkPolicy.clients names no workload. This template refuses to render rather than emit a rule with an empty `from`, because an empty or missing `from` does NOT deny — the Kubernetes API defines it as matching ALL sources, so the rendered policy would open port 50052 to every pod in the cluster while still listing and describing as a control. Name the workloads that may reach memory (default: [gateway, write, recall]), or set networkPolicy.enabled to false." }}
 {{- end }}
 # ONE INGRESS POLICY FOR `memory` (ledger 511, stage 4). It admits the module's
 # gRPC callers on 50052 and, when a scrape source is named, Prometheus on 9090.
