@@ -51,12 +51,12 @@ yadgar-lifecycle = { git = "https://github.com/yadgarhq/lifecycle.git", tag = "v
 # Client-side balancing, shared rather than copied. This began life as
 # src/balance.rs here; the gateway needed the identical logic and the invariant
 # is that anything every service needs is implemented once.
-yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.1" }
-yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.0", features = ["grpc"] }
+yadgar-dial = { git = "https://github.com/yadgarhq/dial.git", tag = "v0.3.8" }
+yadgar-telemetry = { git = "https://github.com/yadgarhq/telemetry.git", tag = "v0.3.10", features = ["grpc"] }
 # THE SHARED SECRET SCANNER (M23; ADR-1672, ADR-1702 QQ6; plans/the-secret-scan-crate.md).
 # The rule set, the scan and the refusal text live there, once for the estate;
 # `src/` holds no rule set of its own. Pinned by a published tag (ADR-0526).
-yadgar-secret-scan = { git = "https://github.com/yadgarhq/secret-scan.git", tag = "v0.0.5" }
+yadgar-secret-scan = { git = "https://github.com/yadgarhq/secret-scan.git", tag = "v0.0.9" }
 # The facade only, for `yadgar_memory_secret_scan_refusals_total` (the crate
 # plan's false-positive signal). The binary installs the exporter through
 # yadgar-telemetry; this crate only records.
@@ -94,11 +94,11 @@ tonic-prost-build = "0.14"
 # `assert_unknown_tag_proposed`. Pinned by a published tag of yadgarhq/tag
 # (ADR-0526), as M5 states. A DEV-dependency only: the binary dials `tag` over
 # the wire and never links its logic tier.
-yadgar-tag-contract = { git = "https://github.com/yadgarhq/tag.git", tag = "v0.1.3" }
+yadgar-tag-contract = { git = "https://github.com/yadgarhq/tag.git", tag = "v0.2.10" }
 # `fixtures::flagged()` and `fixtures::benign()`: the secret `S` of the M23
 # refusal tests and the lookalikes that must still be stored. The same pin as
 # the dependency above; the feature is for tests only.
-yadgar-secret-scan = { git = "https://github.com/yadgarhq/secret-scan.git", tag = "v0.0.5", features = ["fixtures"] }
+yadgar-secret-scan = { git = "https://github.com/yadgarhq/secret-scan.git", tag = "v0.0.9", features = ["fixtures"] }
 tokio = { version = "1", features = [
   "macros",
   "rt-multi-thread",
