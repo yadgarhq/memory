@@ -43,11 +43,15 @@
 //!   partial, whatever `stale_vectors` says;
 //! - with an empty `query_embedding`, `stale_vectors` is not read.
 //!
-//! **THE ONE REFUSAL TURNED INTO AN ANSWER.** memory-db answering
-//! `DEADLINE_EXCEEDED`, or the bound cutting the call, is OK with no
-//! candidates and `partial = true`: recall wants partial results, not a
-//! failure (recall.proto `SearchResponse.partial`). Every other refusal
-//! reaches the caller unchanged; an unreachable memory-db is `UNAVAILABLE`.
+//! **THE ONE REFUSAL TURNED INTO AN ANSWER** (ADR-1919 (2)). memory-db
+//! answering `DEADLINE_EXCEEDED`, or memory's own memory-db ceiling cutting the
+//! call, is OK with no candidates and `partial = true`: recall wants partial
+//! results, not a failure (recall.proto `SearchResponse.partial`). A cut by
+//! the CALLER's own deadline (its `grpc-timeout` was the smaller bound), and
+//! dial's refusal to send when no more than its margin is left, pass through
+//! as `DEADLINE_EXCEEDED`: recall counts that status at its bound as the
+//! bound (recall step 7). Every other refusal reaches the caller unchanged;
+//! an unreachable memory-db is `UNAVAILABLE`.
 //! A partial answer stays outcome `OK` on `yadgar_calls_total` (ADR-0558: every
 //! outcome label is a `status_name` value, and the ScaledObject scales on
 //! `outcome="OK"`). It logs at WARN and counts on [`PARTIAL`].
@@ -62,7 +66,7 @@ use crate::embedding::Seen;
 use crate::pb::yadgar::memory::v1 as db;
 use crate::pb::yadgar::recall::v1::retrieval_provider_service_server::RetrievalProviderService;
 use crate::pb::yadgar::recall::v1::{Candidate, ScoreKind, SearchRequest, SearchResponse};
-use crate::service::{observed, refuse, tel_scope, Memory, SERVICE, WRITE_CALLER};
+use crate::service::{observed, refuse, tel_scope, Failed, Memory, SERVICE, WRITE_CALLER};
 
 /// The name every candidate carries in `Candidate.provider`, and the one
 /// recall registers this provider under.
@@ -167,7 +171,7 @@ impl RetrievalProviderService for Memory {
             refuse("Search", WRITE_CALLER, caller.as_deref())?;
             let (sent, arm) = search_memories(req, self.space.as_ref().map(|s| s.seen()));
             let answer = self
-                .db(deadline, "SearchMemories", sent, |mut c, r| async move {
+                .db_classified(deadline, "SearchMemories", sent, |mut c, r| async move {
                     c.search_memories(r).await
                 })
                 .await;
@@ -186,7 +190,15 @@ impl RetrievalProviderService for Memory {
                         partial,
                     })
                 }
-                Err(status) if status.code() == Code::DeadlineExceeded => {
+                Err(Failed::CeilingCut(_)) => {
+                    tracing::warn!("memory-db ran past its ceiling; answering partial");
+                    metrics::counter!(PARTIAL).increment(1);
+                    Ok(SearchResponse {
+                        candidates: Vec::new(),
+                        partial: true,
+                    })
+                }
+                Err(Failed::Answered(status)) if status.code() == Code::DeadlineExceeded => {
                     tracing::warn!("memory-db ran out of time; answering partial");
                     metrics::counter!(PARTIAL).increment(1);
                     Ok(SearchResponse {
@@ -194,7 +206,7 @@ impl RetrievalProviderService for Memory {
                         partial: true,
                     })
                 }
-                Err(status) => Err(status),
+                Err(failed) => Err(failed.into_status()),
             }
         })
         .await

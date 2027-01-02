@@ -93,11 +93,18 @@ fn the_warning_names_the_grpc_code() {
 }
 
 /// A ceiling cut answers DEADLINE_EXCEEDED naming the chart key (as task
-/// v0.8.42); a caller cut keeps dial's DEADLINE_EXCEEDED.
+/// v0.8.42); a caller cut keeps dial's DEADLINE_EXCEEDED. The two come back
+/// apart, for the retrieval provider (ADR-1919 (2)); a zero bound (dial's
+/// refusal below the margin) is the caller's cut.
 #[test]
 fn whose_bound_cut_the_call_decides_its_code() {
     let ceiling = Duration::from_secs(15);
     let by_ceiling = Hop::Tag.cut(Status::deadline_exceeded("cut"), "R", ceiling, ceiling);
+    assert!(
+        matches!(by_ceiling, Failed::CeilingCut(_)),
+        "{by_ceiling:?}"
+    );
+    let by_ceiling = by_ceiling.into_status();
     assert_eq!(by_ceiling.code(), tonic::Code::DeadlineExceeded);
     assert!(by_ceiling.message().contains("tag.requestTimeoutSeconds"));
     let by_caller = Hop::MemoryDb.cut(
@@ -106,10 +113,19 @@ fn whose_bound_cut_the_call_decides_its_code() {
         Duration::from_secs(2),
         ceiling,
     );
+    assert!(matches!(by_caller, Failed::CallerCut(_)), "{by_caller:?}");
+    let by_caller = by_caller.into_status();
     assert_eq!(by_caller.code(), tonic::Code::DeadlineExceeded);
     assert_eq!(
         by_caller.message(),
         "cut",
         "a caller cut keeps dial's status"
     );
+    let refused = Hop::MemoryDb.cut(
+        Status::deadline_exceeded("no time"),
+        "R",
+        Duration::ZERO,
+        ceiling,
+    );
+    assert!(matches!(refused, Failed::CallerCut(_)), "{refused:?}");
 }
