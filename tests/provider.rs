@@ -128,6 +128,24 @@ async fn a_hits_tag_ids_reach_the_candidate_unchanged() {
     assert_eq!(answer.candidates[0].tags, ["T1", "T2"]);
 }
 
+/// ADR-1679 (proto v22.1.0, `Candidate` fields 8 and 9): a memory has no
+/// sections, so its candidate carries no anchor and no heading path. Only a
+/// wiki section hit sets them (recall.proto).
+#[tokio::test]
+async fn a_memory_candidate_carries_no_anchor_and_no_heading_path() {
+    let Rig { memory, db, .. } = rig().await;
+    db.search_answers(vec![hit("yadgar:memory:a", "s", 1.0, &["T1"])]);
+
+    let answer = memory
+        .search(Request::new(borrow()))
+        .await
+        .expect("a search")
+        .into_inner();
+
+    assert_eq!(answer.candidates[0].anchor, "");
+    assert!(answer.candidates[0].heading_path.is_empty());
+}
+
 /// The checkpoints the M20 tests use.
 const C1: &str = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1";
 const C2: &str = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2";

@@ -150,6 +150,10 @@ fn candidate(hit: db::MemoryHit) -> Candidate {
         provider: PROVIDER.to_string(),
         attributes: Default::default(),
         tags: hit.tags,
+        // A memory has no sections: no anchor and no heading path. Only a wiki
+        // section hit sets them (ADR-1679, recall.proto `Candidate`).
+        anchor: String::new(),
+        heading_path: Vec::new(),
     }
 }
 
