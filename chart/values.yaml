@@ -530,10 +530,11 @@ topologySpread:
 # gRPC decoding cap (`service::MAX_DECODING_MESSAGE_BYTES`, 4 MiB), where the
 # gateway caps an HTTP body at 1 MiB. `memory` trusts the caller's Scope, which
 # only the gateway attests, so the gateway is the one client today. Each name is
-# an `app` label in this namespace. Recall, heat and the seeder join this list
-# when they dial `memory`. A caller missing here times out. Set `enabled: false`
-# to render no policy.
+# an `app` label in this namespace. `write` dials WriteSinkService (queue QU7)
+# and `recall` dials `memory` as its memory provider (recall plan P5). Heat and
+# the seeder join this list when they dial `memory`. A caller missing here times
+# out. Set `enabled: false` to render no policy.
 networkPolicy:
   enabled: true
-  clients: [gateway, write]
+  clients: [gateway, write, recall]
   scrapeFrom: {}
