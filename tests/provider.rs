@@ -593,6 +593,87 @@ async fn a_ceiling_cut_is_a_partial_empty_answer() {
     assert!(answer.partial);
 }
 
+/// ADR-1919 (2) (yaadgaar 1163): memory-db too slow and the CALLER's deadline
+/// (300 ms) smaller than the ceiling (14 s): the caller's own deadline cut the
+/// call, so `Search` passes the cut through as `DEADLINE_EXCEEDED`, not a
+/// partial answer.
+#[tokio::test]
+async fn a_cut_by_the_callers_deadline_passes_through_as_deadline_exceeded() {
+    let db = support::fake_db::FakeDb::default();
+    db.hold_searches();
+    let (memory, _stub) = memory_with_ceiling(&db, CEILING).await;
+    let mut request = Request::new(borrow());
+    request.set_timeout(Duration::from_millis(300));
+
+    let refused = memory
+        .search(request)
+        .await
+        .expect_err("the caller's own deadline cut the call");
+
+    assert_eq!(db.searches().len(), 1, "the call reached memory-db");
+    assert_eq!(refused.code(), Code::DeadlineExceeded, "{refused:?}");
+}
+
+/// ADR-1919 (2): less than dial's margin left (30 ms < 50 ms): dial refuses
+/// before the call, and `Search` passes that through as `DEADLINE_EXCEEDED`.
+/// memory-db is never called.
+#[tokio::test]
+async fn dials_refusal_below_the_margin_passes_through_as_deadline_exceeded() {
+    let Rig { memory, db, .. } = rig().await;
+    let mut request = Request::new(borrow());
+    request.set_timeout(Duration::from_millis(30));
+
+    let refused = memory
+        .search(request)
+        .await
+        .expect_err("no time is left for memory-db");
+
+    assert!(db.searches().is_empty(), "memory-db was not called");
+    assert_eq!(refused.code(), Code::DeadlineExceeded, "{refused:?}");
+}
+
+/// ADR-1919 (2): memory-db ANSWERED `DEADLINE_EXCEEDED` under a caller
+/// deadline smaller than the ceiling. That is an upstream answer, not a cut by
+/// the caller's deadline, so the answer stays OK, empty and partial.
+#[tokio::test]
+async fn a_memory_db_deadline_under_a_callers_deadline_is_still_partial() {
+    let Rig { memory, db, .. } = rig().await;
+    db.fail("SearchMemories", Code::DeadlineExceeded, "too slow");
+    let mut request = Request::new(borrow());
+    request.set_timeout(Duration::from_secs(2));
+
+    let answer = memory
+        .search(request)
+        .await
+        .expect("an upstream DEADLINE_EXCEEDED is a partial answer")
+        .into_inner();
+
+    assert!(answer.candidates.is_empty());
+    assert!(answer.partial);
+}
+
+/// ADR-1919 (2): the ceiling (300 ms) smaller than the caller's deadline
+/// (5 s): memory's own ceiling cut the call, so the answer stays OK, empty and
+/// partial even though the caller set a deadline.
+#[tokio::test]
+async fn a_ceiling_cut_under_a_longer_callers_deadline_is_partial() {
+    let db = support::fake_db::FakeDb::default();
+    db.hold_searches();
+    let (memory, _stub) = memory_with_ceiling(&db, Duration::from_millis(300)).await;
+    let mut request = Request::new(borrow());
+    request.set_timeout(Duration::from_secs(5));
+
+    let answer = memory
+        .search(request)
+        .await
+        .expect("a ceiling cut is not a failure")
+        .into_inner();
+
+    assert_eq!(db.searches().len(), 1, "the call reached memory-db");
+    assert!(answer.candidates.is_empty());
+    assert!(answer.partial);
+}
+
 /// N4 (yaadgaar 1163): recall.proto caps `limit` at 50. `Search` clamps only
 /// the top: 1 to 50 pass through, 51 and 1000 arrive as 50, and 0 (proto3
 /// unset) arrives as 0 so memory-db applies its own default.
