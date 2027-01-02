@@ -25,3 +25,11 @@ yadgar/queueapi/v1
 yadgar/recall/v1
 yadgar/tag/v1
 yadgar/tagapi/v1
+#
+# ORDER (ADR-1422, yaadgaar 1553): the `proto` job of the `repin` workflow in
+# yadgarhq/actions reads the last line below and never moves PROTO_VERSION above
+# the lowest PROTO_VERSION those repositories carry on their default branch. The
+# server goes first, then its callers. That line holds names only. memory dials
+# `memory-db` (MemoryDbService), `tag` (TagService), `queue` (QueueService,
+# src/service/submit.rs) and `embed` (EmbedService, src/embedding.rs).
+# after: memory-db tag queue embed
